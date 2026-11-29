@@ -74,7 +74,22 @@ export const FOREIGN_CLUBS: any[] = [
   { id: "neftchi_baku", name: "Нефтчи Баку", country: "Азербайджан", flag: "🇦🇿", league: "Премьер-лига", reputation: 69, tier: "modest" },
   { id: "dinamo_minsk", name: "Динамо Минск", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 68, tier: "modest" },
   { id: "dinamo_batumi", name: "Динамо Батуми", country: "Грузия", flag: "🇬🇪", league: "Эровнули-лига", reputation: 68, tier: "modest" },
-  { id: "pyunik", name: "Пюник", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 67, tier: "modest" }
+  { id: "pyunik", name: "Пюник", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 67, tier: "modest" },
+  { id: "aktobe", name: "Актобе", country: "Казахстан", flag: "🇰🇿", league: "КПЛ", reputation: 68, tier: "modest" },
+  { id: "spartak_subotica", name: "Спартак Суботица", country: "Сербия", flag: "🇷🇸", league: "Суперлига", reputation: 68, tier: "modest" },
+  { id: "torpedo_zhodino", name: "Торпедо-БелАЗ", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 67, tier: "modest" },
+  { id: "tobol", name: "Тобол", country: "Казахстан", flag: "🇰🇿", league: "КПЛ", reputation: 67, tier: "modest" },
+  { id: "zire", name: "Зиря", country: "Азербайджан", flag: "🇦🇿", league: "Премьер-лига", reputation: 67, tier: "modest" },
+  { id: "ararat_armenia", name: "Арарат-Армения", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 66, tier: "modest" },
+  { id: "neman_grodno", name: "Неман Гродно", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 66, tier: "modest" },
+  { id: "petrocub", name: "Петрокуб", country: "Молдова", flag: "🇲🇩", league: "Суперлига", reputation: 66, tier: "modest" },
+  { id: "bunyodkor", name: "Бунёдкор", country: "Узбекистан", flag: "🇺🇿", league: "Суперлига", reputation: 66, tier: "modest" },
+  { id: "torpedo_kutaisi", name: "Торпедо Кутаиси", country: "Грузия", flag: "🇬🇪", league: "Эровнули-лига", reputation: 65, tier: "modest" },
+  { id: "slavia_mozyr", name: "Славия Мозырь", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 64, tier: "modest" },
+  { id: "zhenis", name: "Женис", country: "Казахстан", flag: "🇰🇿", league: "КПЛ", reputation: 64, tier: "modest" },
+  { id: "alashkert", name: "Алашкерт", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 64, tier: "modest" },
+  { id: "sumqayit", name: "Сумгайыт", country: "Азербайджан", flag: "🇦🇿", league: "Премьер-лига", reputation: 64, tier: "modest" },
+  { id: "dordoi", name: "Дордой", country: "Кыргызстан", flag: "🇰🇬", league: "Премьер-лига", reputation: 63, tier: "modest" }
 ];
 
 const MAX_FOREIGN_OFFERS_PER_BUYER_SEASON = 1;
@@ -126,7 +141,8 @@ function getClubLeagueContext(db2: any, clubObj: any) {
   const total = Math.max(compTeams.length || (comp === "fnl" ? 18 : 16), 2);
   let rank = Math.ceil(total / 2);
   const pct = rank / total;
-  const isTopLeague = comp === "rpl" || comp === "fnl";
+  const isTopLeague = comp === "rpl";
+  const isFnl = comp === "fnl";
   return {
     comp,
     season: targetSeason,
@@ -134,8 +150,9 @@ function getClubLeagueContext(db2: any, clubObj: any) {
     total,
     played: 0,
     pct,
-    isRelegationOrBottom: (!isTopLeague) || pct > 0.72,
-    isBottomHalf: (!isTopLeague) || rank > Math.ceil(total / 2),
+    isFnl,
+    isRelegationOrBottom: (!isTopLeague && !isFnl) || pct > 0.72,
+    isBottomHalf: (!isTopLeague && !isFnl) || rank > Math.ceil(total / 2),
     isTopContender: isTopLeague && rank <= 6,
     isUpperHalf: isTopLeague && rank <= Math.min(10, Math.ceil(total * 0.63))
   };
@@ -147,12 +164,27 @@ function getEligibleForeignClubPool(player2: any, clubCtx?: any, db2?: any, seas
   const avgR = Number(seasonStats?.avgRating || 0);
   const games = Number(seasonStats?.games || 0);
   const isBenchTarget = Boolean(seasonStats?.isBenchTarget);
-  const comp = clubCtx?.comp || "rpl";
+  const comp = String(clubCtx?.comp || "rpl").toLowerCase();
   const rank = Number(clubCtx?.rank || 8);
   const isTopContender = clubCtx ? !!clubCtx.isTopContender : true;
   const isUpperHalf = clubCtx ? !!clubCtx.isUpperHalf : true;
   const isRelegationOrBottom = clubCtx ? !!clubCtx.isRelegationOrBottom : false;
-  const isTopLeague = comp === "rpl" || comp === "fnl";
+
+  if (comp === "fnl") {
+    const isFnlLeader = rank <= 5 && avgR >= 7.15 && games >= 4;
+    const fnlMaxRep = isBenchTarget ? 67 : (isFnlLeader || (age <= 22 && ovr >= 73 && avgR >= 7.1)) ? 70 : rank <= 10 ? 68 : 67;
+    let fnlPool = FOREIGN_CLUBS.filter((c) => getForeignClubTier(c) === "modest" && Number(c.reputation || 75) <= fnlMaxRep);
+    if (!fnlPool.length) {
+      fnlPool = FOREIGN_CLUBS.filter((c) => getForeignClubTier(c) === "modest" && Number(c.reputation || 75) <= 70);
+    }
+    if (db2) {
+      const season = clubCtx?.season || db2?.settings?.season || "2026/27";
+      fnlPool = fnlPool.filter((c) => getForeignClubQuota(db2, c, season).eligible);
+    }
+    return fnlPool;
+  }
+
+  const isTopLeague = comp === "rpl";
 
   let maxReputation = 84;
   if (isBenchTarget) {
@@ -340,13 +372,14 @@ function estimateFeeMln(player: any, offerType: "transfer" | "loan", seasonStats
 }
 
 function pickMatchingForeignClub(player: any, preferredNameOrId?: string, clubCtx?: any, db2?: any, seasonStats?: any) {
+  const isFnl = String(clubCtx?.comp || "").toLowerCase() === "fnl";
   const pool = getEligibleForeignClubPool(player, clubCtx, db2, seasonStats);
   if (preferredNameOrId) {
     const key = String(preferredNameOrId).trim().toLowerCase();
     const inPool = pool.find((c) => c.id.toLowerCase() === key || c.name.toLowerCase() === key);
     if (inPool) return inPool;
     const found = FOREIGN_CLUBS.find((c) => c.id.toLowerCase() === key || c.name.toLowerCase() === key);
-    if (found && (!db2 || getForeignClubQuota(db2, found, clubCtx?.season).eligible)) return found;
+    if (found && (!isFnl || (getForeignClubTier(found) === "modest" && Number(found.reputation || 75) <= 70)) && (!db2 || getForeignClubQuota(db2, found, clubCtx?.season).eligible)) return found;
   }
   if (pool.length) return pool[Math.floor(Math.random() * pool.length)];
   return FOREIGN_CLUBS[FOREIGN_CLUBS.length - 1];

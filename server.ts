@@ -5626,7 +5626,24 @@ var FOREIGN_CLUBS = [
   { id: "neftchi_baku", name: "Нефтчи Баку", country: "Азербайджан", flag: "🇦🇿", league: "Премьер-лига", reputation: 69, tier: "modest" },
   { id: "dinamo_minsk", name: "Динамо Минск", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 68, tier: "modest" },
   { id: "dinamo_batumi", name: "Динамо Батуми", country: "Грузия", flag: "🇬🇪", league: "Эровнули-лига", reputation: 68, tier: "modest" },
-  { id: "pyunik", name: "Пюник", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 67, tier: "modest" }
+  { id: "pyunik", name: "Пюник", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 67, tier: "modest" },
+
+  // Уровень 5 / слабые лиги (основной пул для редких офферов в ФНЛ — скромные клубы СНГ/Балкан/Центр. Азии)
+  { id: "aktobe", name: "Актобе", country: "Казахстан", flag: "🇰🇿", league: "КПЛ", reputation: 68, tier: "modest" },
+  { id: "spartak_subotica", name: "Спартак Суботица", country: "Сербия", flag: "🇷🇸", league: "Суперлига", reputation: 68, tier: "modest" },
+  { id: "torpedo_zhodino", name: "Торпедо-БелАЗ", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 67, tier: "modest" },
+  { id: "tobol", name: "Тобол", country: "Казахстан", flag: "🇰🇿", league: "КПЛ", reputation: 67, tier: "modest" },
+  { id: "zire", name: "Зиря", country: "Азербайджан", flag: "🇦🇿", league: "Премьер-лига", reputation: 67, tier: "modest" },
+  { id: "ararat_armenia", name: "Арарат-Армения", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 66, tier: "modest" },
+  { id: "neman_grodno", name: "Неман Гродно", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 66, tier: "modest" },
+  { id: "petrocub", name: "Петрокуб", country: "Молдова", flag: "🇲🇩", league: "Суперлига", reputation: 66, tier: "modest" },
+  { id: "bunyodkor", name: "Бунёдкор", country: "Узбекистан", flag: "🇺🇿", league: "Суперлига", reputation: 66, tier: "modest" },
+  { id: "torpedo_kutaisi", name: "Торпедо Кутаиси", country: "Грузия", flag: "🇬🇪", league: "Эровнули-лига", reputation: 65, tier: "modest" },
+  { id: "slavia_mozyr", name: "Славия Мозырь", country: "Беларусь", flag: "🇧🇾", league: "Высшая лига", reputation: 64, tier: "modest" },
+  { id: "zhenis", name: "Женис", country: "Казахстан", flag: "🇰🇿", league: "КПЛ", reputation: 64, tier: "modest" },
+  { id: "alashkert", name: "Алашкерт", country: "Армения", flag: "🇦🇲", league: "Премьер-лига", reputation: 64, tier: "modest" },
+  { id: "sumqayit", name: "Сумгайыт", country: "Азербайджан", flag: "🇦🇿", league: "Премьер-лига", reputation: 64, tier: "modest" },
+  { id: "dordoi", name: "Дордой", country: "Кыргызстан", flag: "🇰🇬", league: "Премьер-лига", reputation: 63, tier: "modest" }
 ];
 var MAX_FOREIGN_OFFERS_PER_BUYER_SEASON = 1;
 var MAX_FOREIGN_PENDING_PER_BUYER = 1;
@@ -5636,17 +5653,27 @@ var MAX_FOREIGN_OFFERS_PER_RU_CLUB_SEASON = 5;
 var FOREIGN_LEAGUE_MATCH_GAP = 1;
 var FOREIGN_RU_CLUB_MATCH_GAP = 2;
 var MAX_WATCHERS_PER_PLAYER = 4;
+// Строгие ограничения для ФНЛ: офферы крайне редкие и только от слабых клубов / слабых лиг
+var MAX_FOREIGN_FNL_PENDING_LEAGUE_WIDE = 2;
+var MAX_FOREIGN_FNL_AUTO_OFFERS_PER_SEASON = 6;
+var MAX_FOREIGN_OFFERS_PER_FNL_CLUB_SEASON = 1;
+var FOREIGN_FNL_LEAGUE_MATCH_GAP = 8;
+var FOREIGN_FNL_CLUB_MATCH_GAP = 10;
+var MAX_WATCHERS_PER_FNL_PLAYER = 1;
+var FNL_MAX_BUYER_REPUTATION = 70;
 function getSeasonMatchCounts(db2: any, targetSeason: string, clubId?: string) {
   const allFx = Array.isArray(db2?.fixtures) ? db2.fixtures : [];
   let leagueDone = 0;
+  let fnlDone = 0;
   let clubDone = 0;
   for (const f of allFx) {
     if (!f || f.status !== "done" || f.comp === "friendly" || f.comp === "friendly_match") continue;
     if (f.season && f.season !== targetSeason) continue;
     leagueDone++;
+    if (String(f.comp || "").toLowerCase() === "fnl") fnlDone++;
     if (clubId && (f.home === clubId || f.away === clubId)) clubDone++;
   }
-  return { leagueDone, clubDone };
+  return { leagueDone, fnlDone, clubDone };
 }
 function pushForeignScoutDecision(db2: any, entry: any) {
   if (!Array.isArray(db2.foreignScoutDecisions)) db2.foreignScoutDecisions = [];
@@ -5760,12 +5787,13 @@ function getClubLeagueContext(db2: any, clubObj: any) {
     if (sIdx >= 0) rank = sIdx + 1;
   }
   const pct = rank / total;
-  const isTopLeague = comp === "rpl" || comp === "fnl";
-  const isRelegationOrBottom = (!isTopLeague) || rank >= Math.max(12, total - 4) || pct > 0.72;
-  const isBottomHalf = (!isTopLeague) || rank > Math.ceil(total / 2);
+  const isTopLeague = comp === "rpl";
+  const isFnl = comp === "fnl";
+  const isRelegationOrBottom = (!isTopLeague && !isFnl) || rank >= Math.max(12, total - 4) || pct > 0.72;
+  const isBottomHalf = (!isTopLeague && !isFnl) || rank > Math.ceil(total / 2);
   const isTopContender = isTopLeague && rank <= 6;
   const isUpperHalf = isTopLeague && rank <= Math.min(10, Math.ceil(total * 0.63));
-  return { comp, season: targetSeason, rank, total, played, pct, isRelegationOrBottom, isBottomHalf, isTopContender, isUpperHalf };
+  return { comp, season: targetSeason, rank, total, played, pct, isFnl, isRelegationOrBottom, isBottomHalf, isTopContender, isUpperHalf };
 }
 function getForeignClubQuota(db2: any, clubObjOrId: any, targetSeason?: string) {
   const fClub = typeof clubObjOrId === "string"
@@ -5793,25 +5821,50 @@ function getForeignClubQuota(db2: any, clubObjOrId: any, targetSeason?: string) 
   const eligible = pending < MAX_FOREIGN_PENDING_PER_BUYER && seasonOffers < MAX_FOREIGN_OFFERS_PER_BUYER_SEASON;
   return { pending, seasonOffers, seasonAccepted, eligible };
 }
+function isForeignClubAllowedForFnl(c: any, maxRep = FNL_MAX_BUYER_REPUTATION): boolean {
+  if (!c) return false;
+  return getForeignClubTier(c) === "modest" && Number(c.reputation || 75) <= maxRep;
+}
 function getEligibleForeignClubPool(player2: any, clubCtx?: any, db2?: any, seasonStats?: any) {
   const ovr = Number(player2?.ovr || player2?.rating || 74);
   const age = Number(player2?.age || 25);
   const avgR = Number(seasonStats?.avgRating || 0);
   const games = Number(seasonStats?.games || 0);
   const isBenchTarget = Boolean(seasonStats?.isBenchTarget);
-  const comp = clubCtx?.comp || "rpl";
+  const comp = String(clubCtx?.comp || "rpl").toLowerCase();
   const rank = Number(clubCtx?.rank || 8);
   const isTopContender = clubCtx ? !!clubCtx.isTopContender : true;
   const isUpperHalf = clubCtx ? !!clubCtx.isUpperHalf : true;
   const isRelegationOrBottom = clubCtx ? !!clubCtx.isRelegationOrBottom : false;
 
-  const isTopLeague = comp === "rpl" || comp === "fnl";
+  // В ФНЛ топ- и крепкие средние зарубежные клубы никогда не приходят — только слабые команды / слабые лиги
+  if (comp === "fnl") {
+    const isFnlLeader = rank <= 5 && avgR >= 7.15 && games >= 4;
+    const fnlMaxRep = isBenchTarget
+      ? 67
+      : (isFnlLeader || (age <= 22 && ovr >= 73 && avgR >= 7.1))
+        ? FNL_MAX_BUYER_REPUTATION
+        : rank <= 10
+          ? 68
+          : 67;
+    let fnlPool = FOREIGN_CLUBS.filter((c) => isForeignClubAllowedForFnl(c, fnlMaxRep));
+    if (!fnlPool.length) {
+      fnlPool = FOREIGN_CLUBS.filter((c) => isForeignClubAllowedForFnl(c, FNL_MAX_BUYER_REPUTATION));
+    }
+    if (db2) {
+      const season = clubCtx?.season || db2?.settings?.season || (typeof S === "function" ? S() : "2026/27");
+      fnlPool = fnlPool.filter((c) => getForeignClubQuota(db2, c, season).eligible);
+    }
+    return fnlPool;
+  }
+
+  const isTopLeague = comp === "rpl";
   let maxReputation = 84;
   if (isBenchTarget) {
     // За игроком скамейки/ротации приходят скромные или средние зарубежные клубы (усиление глубины или аренда)
     maxReputation = (isTopLeague && ovr >= 75 && age <= 23) ? 78 : 76;
   } else if (comp === "2la_gold" || comp === "2la_silver") {
-    maxReputation = rank <= 3 && age <= 22 && ovr >= 73 ? 75 : 73;
+    maxReputation = rank <= 3 && age <= 22 && ovr >= 73 ? 73 : 70;
   } else if (isRelegationOrBottom) {
     maxReputation = age <= 22 && ovr >= 75 && avgR >= 7.25 && games >= 5 ? 76 : 74;
   } else if (!isUpperHalf) {
@@ -5963,10 +6016,11 @@ function collectPlayerSeasonScoutProfile(db2: any, pid: string, currentFixture?:
     recentRatings: last5
   };
 }
-function estimateForeignFeeMln(player2: any, offerType: "transfer" | "loan", seasonStats?: any): number {
+function estimateForeignFeeMln(player2: any, offerType: "transfer" | "loan", seasonStats?: any, clubCtx?: any, buyer?: any): number {
   const ovr = Number(player2?.ovr || player2?.rating || 74);
   const age = Number(player2?.age || 25);
   const mvRaw = Number(player2?.marketValue || 0);
+  const isFnlOrWeakBuyer = clubCtx?.comp === "fnl" || getForeignClubTier(buyer) === "modest";
   let baseMln = 0;
   if (Number.isFinite(mvRaw) && mvRaw > 0) {
     baseMln = mvRaw >= 1000 ? mvRaw / 1e6 : mvRaw;
@@ -5987,29 +6041,37 @@ function estimateForeignFeeMln(player2: any, offerType: "transfer" | "loan", sea
     else if (avgR >= 7.2) formMult += 0.12;
     if ((seasonStats.goals || 0) + (seasonStats.assists || 0) >= 6) formMult += 0.08;
   }
+  const leagueDiscount = clubCtx?.comp === "fnl" ? 0.48 : (isFnlOrWeakBuyer ? 0.72 : 1.0);
   const randomSpread = 1.0 + Math.random() * 0.18;
-  let feeMln = baseMln * ageMult * formMult * randomSpread;
-  if (offerType === "loan") {
+  let feeMln = baseMln * ageMult * formMult * leagueDiscount * randomSpread;
+  if (clubCtx?.comp === "fnl") {
+    feeMln = offerType === "loan" ? Math.max(0.06, Math.min(0.45, feeMln * 0.18)) : Math.max(0.15, Math.min(1.8, feeMln));
+  } else if (offerType === "loan") {
     feeMln = Math.max(0.2, Math.min(2.6, feeMln * 0.18));
   } else {
     feeMln = Math.max(0.3, Math.min(38, feeMln));
   }
-  return Math.round(feeMln * 10) / 10;
+  return Math.round(feeMln * 100) / 100;
 }
 function pickMatchingForeignClub(player2: any, preferredNameOrId?: string, clubCtx?: any, db2?: any, seasonStats?: any) {
+  const isFnl = String(clubCtx?.comp || "").toLowerCase() === "fnl";
   const pool = getEligibleForeignClubPool(player2, clubCtx, db2, seasonStats);
   if (preferredNameOrId) {
     const key = String(preferredNameOrId).trim().toLowerCase();
     const inPool = pool.find((c) => c.id.toLowerCase() === key || c.name.toLowerCase() === key);
     if (inPool) return inPool;
     const found = FOREIGN_CLUBS.find((c) => c.id.toLowerCase() === key || c.name.toLowerCase() === key);
-    if (found && (!db2 || getForeignClubQuota(db2, found, clubCtx?.season).eligible)) return found;
+    if (found && (!isFnl || isForeignClubAllowedForFnl(found)) && (!db2 || getForeignClubQuota(db2, found, clubCtx?.season).eligible)) {
+      return found;
+    }
   }
   if (pool.length) return pool[Math.floor(Math.random() * pool.length)];
   if (db2) {
     const season = clubCtx?.season || db2?.settings?.season || (typeof S === "function" ? S() : "2026/27");
-    const quotaPool = FOREIGN_CLUBS
-      .filter((c) => c.reputation <= (clubCtx?.isTopContender ? 84 : 76) && getForeignClubQuota(db2, c, season).eligible);
+    const quotaPool = FOREIGN_CLUBS.filter((c) =>
+      (isFnl ? isForeignClubAllowedForFnl(c) : c.reputation <= (clubCtx?.isTopContender ? 84 : 76)) &&
+      getForeignClubQuota(db2, c, season).eligible
+    );
     if (quotaPool.length) return quotaPool[Math.floor(Math.random() * quotaPool.length)];
     return null;
   }
@@ -6042,6 +6104,7 @@ async function createForeignOfferWithAI(options: { player: any; club: any; db2?:
   const club = options.club;
   const db2 = options.db2 || (typeof db !== "undefined" ? db : null);
   const clubCtx = options.clubCtx || (db2 && club ? getClubLeagueContext(db2, club) : null);
+  const isFnl = String(clubCtx?.comp || club?.comp || "").toLowerCase() === "fnl";
   const ovr = Number(player2?.ovr || player2?.rating || 74);
   const age = Number(player2?.age || 25);
   const st = options.seasonStats;
@@ -6050,18 +6113,25 @@ async function createForeignOfferWithAI(options: { player: any; club: any; db2?:
   let offerType: "transfer" | "loan" = options.preferLoan
     ? "loan"
     : isBench
-      ? (Math.random() < 0.7 ? "loan" : "transfer")
-      : ((age <= 22 && ovr < 77 && Math.random() < 0.4) || Math.random() < 0.25 ? "loan" : "transfer");
+      ? (Math.random() < 0.72 ? "loan" : "transfer")
+      : isFnl
+        ? (Math.random() < 0.45 ? "loan" : "transfer")
+        : ((age <= 22 && ovr < 77 && Math.random() < 0.4) || Math.random() < 0.25 ? "loan" : "transfer");
   const eligiblePool = getEligibleForeignClubPool(player2, clubCtx, db2, st);
   let buyer = pickMatchingForeignClub(player2, options.preferredBuyerId, clubCtx, db2, st);
   if (!buyer) {
-    buyer = FOREIGN_CLUBS.find((c) => !db2 || getForeignClubQuota(db2, c, targetSeason).eligible) || null;
+    buyer = FOREIGN_CLUBS.find((c) =>
+      (!isFnl || isForeignClubAllowedForFnl(c)) &&
+      (!db2 || getForeignClubQuota(db2, c, targetSeason).eligible)
+    ) || null;
   }
   if (!buyer) {
     throw new Error("Все подходящие зарубежные клубы уже использовали лимит запросов (1 в сезон от клуба)");
   }
-  let feeAmount = estimateForeignFeeMln(player2, offerType, st);
-  let wage = `€${Math.round(clamp(feeAmount * 7.5 + (ovr - 65) * 1.3, 8, 140))} тыс./нед.`;
+  let feeAmount = estimateForeignFeeMln(player2, offerType, st, clubCtx, buyer);
+  let wage = isFnl
+    ? `€${Math.round(clamp(feeAmount * 9 + Math.max(0, ovr - 62) * 0.5, 2, 16))} тыс./нед.`
+    : `€${Math.round(clamp(feeAmount * 7.5 + (ovr - 65) * 1.3, 8, 140))} тыс./нед.`;
   const seasonStr = formatSeasonSummaryText(player2, st);
   let triggerReason = options.triggerReason || (isBench
     ? `Поиск усиления со скамейки и игровой практики (${seasonStr || player2?.pos || "обойма"})`
@@ -6080,6 +6150,7 @@ async function createForeignOfferWithAI(options: { player: any; club: any; db2?:
         ? `${clubCtx.rank}-е место из ${clubCtx.total} в лиге ${String(clubCtx.comp || "rpl").toUpperCase()}`
         : "";
       const sys = "Ты — международный футбольный скаут. Сгенерируй реалистичное зарубежное предложение (полноценный трансфер или аренду) строго из переданного списка допустимых клубов-покупателей. ЗАПРЕЩЕНО придумывать Барселону, Реал и любые клубы не из списка. Отвечай строго в JSON.";
+      const feeRangeHint = isFnl ? "реалистично для ФНЛ и скромной лиги: от 0.08 до 1.8" : "реалистично от 0.2 до 35.0";
       const prompt = `Игрок: ${player2?.name || "Игрок"}, позиция: ${player2?.pos || "ЦП"}, возраст: ${age}, стиль: ${player2?.style || "сбалансированный"}, клуб: «${club?.name || "Клуб"}»${tablePlaceStr ? ` (${tablePlaceStr})` : ""}.
 Статус в клубе: ${isBench ? "игрок скамейки / ротации (мало игровой практики)" : "игрок обоймы"}.
 Сезонная статистика и форма: ${seasonStr || player2?.form || "игровая практика по профилю"}.
@@ -6090,7 +6161,7 @@ async function createForeignOfferWithAI(options: { player: any; club: any; db2?:
 {
   "buyerClub": "Точное название клуба из допустимого списка",
   "type": "transfer" или "loan",
-  "feeAmount": число_в_миллионах_евро (реалистично от 0.2 до 35.0),
+  "feeAmount": число_в_миллионах_евро (${feeRangeHint}),
   "wage": "€XX тыс./нед.",
   "triggerReason": "короткий конкретный повод по сезону или роли в команде (1 фраза)",
   "scoutReport": "профессиональный отчёт скаута (1-2 предложения на русском)"
@@ -6102,12 +6173,14 @@ async function createForeignOfferWithAI(options: { player: any; club: any; db2?:
         if (aiRes.buyerClub) {
           const aiKey = String(aiRes.buyerClub).trim().toLowerCase();
           const matchedAllowed = allowedList.find((c) => c.id.toLowerCase() === aiKey || c.name.toLowerCase() === aiKey);
-          if (matchedAllowed) buyer = matchedAllowed;
+          if (matchedAllowed && (!isFnl || isForeignClubAllowedForFnl(matchedAllowed))) buyer = matchedAllowed;
         }
         if (aiRes.type === "loan" || aiRes.type === "transfer") offerType = aiRes.type;
         const aiFee = Number(aiRes.feeAmount);
-        if (Number.isFinite(aiFee) && aiFee >= 0.2 && aiFee <= 50) {
-          feeAmount = Math.round(aiFee * 10) / 10;
+        const maxAllowedFee = isFnl ? (offerType === "loan" ? 0.5 : 2.2) : 50;
+        const minAllowedFee = isFnl ? 0.06 : 0.2;
+        if (Number.isFinite(aiFee) && aiFee >= minAllowedFee && aiFee <= maxAllowedFee) {
+          feeAmount = Math.round(aiFee * 100) / 100;
         }
         if (aiRes.wage && typeof aiRes.wage === "string") wage = aiRes.wage.slice(0, 40);
         if (aiRes.triggerReason && typeof aiRes.triggerReason === "string") triggerReason = aiRes.triggerReason.slice(0, 180);
@@ -6123,6 +6196,7 @@ async function createForeignOfferWithAI(options: { player: any; club: any; db2?:
   return {
     id: `fo_${Date.now()}_${Math.floor(Math.random() * 1e4)}`,
     season: targetSeason,
+    leagueComp: String(clubCtx?.comp || club?.comp || "").toLowerCase(),
     pid: player2?.id,
     playerId: player2?.id,
     playerName: player2?.name || "Игрок",
@@ -6155,14 +6229,28 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
   if (!db2.scoutWatchlist || typeof db2.scoutWatchlist !== "object") db2.scoutWatchlist = {};
 
   const targetSeason = db2?.settings?.season || (typeof S === "function" ? S() : "2026/27");
-  const { leagueDone } = getSeasonMatchCounts(db2, targetSeason);
-  const totalLeaguePending = db2.foreignOffers.filter((o: any) => o.status === "pending").length;
-  const seasonAutoOffers = db2.foreignOffers.filter((o: any) => (!o.season || o.season === targetSeason) && o.isAuto !== false);
-  const lastAutoMatchIndex = seasonAutoOffers.reduce((mx: number, o: any) => Math.max(mx, Number(o.autoLeagueMatchIndex || 0)), -999);
+  const { leagueDone, fnlDone } = getSeasonMatchCounts(db2, targetSeason);
+  const isOfferFnl = (o: any) => {
+    if (String(o?.leagueComp || "").toLowerCase() === "fnl") return true;
+    const tm = (db2?.teams || []).find((t: any) => t.id === o?.clubId);
+    return String(tm?.comp || "").toLowerCase() === "fnl";
+  };
+
+  const totalNonFnlPending = db2.foreignOffers.filter((o: any) => o.status === "pending" && !isOfferFnl(o)).length;
+  const seasonNonFnlAutoOffers = db2.foreignOffers.filter((o: any) => (!o.season || o.season === targetSeason) && o.isAuto !== false && !isOfferFnl(o));
+  const lastAutoMatchIndex = seasonNonFnlAutoOffers.reduce((mx: number, o: any) => Math.max(mx, Number(o.autoLeagueMatchIndex || 0)), -999);
   const leagueRateBlocked =
-    totalLeaguePending >= MAX_FOREIGN_PENDING_LEAGUE_WIDE ||
-    seasonAutoOffers.length >= MAX_FOREIGN_AUTO_OFFERS_PER_SEASON ||
+    totalNonFnlPending >= MAX_FOREIGN_PENDING_LEAGUE_WIDE ||
+    seasonNonFnlAutoOffers.length >= MAX_FOREIGN_AUTO_OFFERS_PER_SEASON ||
     (lastAutoMatchIndex >= 0 && (leagueDone - lastAutoMatchIndex) < FOREIGN_LEAGUE_MATCH_GAP);
+
+  const totalFnlPending = db2.foreignOffers.filter((o: any) => o.status === "pending" && isOfferFnl(o)).length;
+  const seasonFnlAutoOffers = db2.foreignOffers.filter((o: any) => (!o.season || o.season === targetSeason) && o.isAuto !== false && isOfferFnl(o));
+  const lastFnlAutoMatchIdx = seasonFnlAutoOffers.reduce((mx: number, o: any) => Math.max(mx, Number(o.autoLeagueMatchIndex || 0)), -999);
+  const fnlLeagueRateBlocked =
+    totalFnlPending >= MAX_FOREIGN_FNL_PENDING_LEAGUE_WIDE ||
+    seasonFnlAutoOffers.length >= MAX_FOREIGN_FNL_AUTO_OFFERS_PER_SEASON ||
+    (lastFnlAutoMatchIdx >= 0 && (fnlDone - lastFnlAutoMatchIdx) < FOREIGN_FNL_LEAGUE_MATCH_GAP);
 
   const hName = typeof tn === "function" ? tn(fixture.home) : fixture.home;
   const aName = typeof tn === "function" ? tn(fixture.away) : fixture.away;
@@ -6380,7 +6468,8 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
       }
 
       const poolForWatcher = isBenchWatch ? eligibleBenchPool : eligibleFormPool;
-      const stillEligible = poolForWatcher.some((c) => c.id === wClub.id) || getForeignClubQuota(db2, wClub, targetSeason).eligible;
+      const stillEligible = (clubCtx.isFnl ? isForeignClubAllowedForFnl(wClub) : true) &&
+        (poolForWatcher.some((c) => c.id === wClub.id) || (!clubCtx.isFnl && getForeignClubQuota(db2, wClub, targetSeason).eligible));
       let dropReason = "";
 
       if (!stillEligible) {
@@ -6428,21 +6517,28 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
     }
     watch.watchedClubs = survivingWatchers;
 
-    // 3. Добавление НОВЫХ наблюдателей (несколько зарубежных клубов могут следить за одним игроком одновременно!)
+    // 3. Добавление НОВЫХ наблюдателей (в РПЛ — до 4 клубов; в ФНЛ — очень редко и только слабые команды/лиги)
+    const isFnl = !!clubCtx.isFnl;
+    const maxWatchersThisPlayer = isFnl ? MAX_WATCHERS_PER_FNL_PLAYER : MAX_WATCHERS_PER_PLAYER;
+    const maxClubWatched = isFnl ? 2 : 6;
     const currentWatcherIds = new Set(watch.watchedClubs.map((w: any) => w.clubId));
-    const canAddFormWatcher = didPlay && st.games >= 2 && mRating >= 6.8 && watch.heat >= 30;
-    const canAddBenchWatcher = !canAddFormWatcher && isBenchSpot && clubDone >= 2 && baseOvr >= 67 && age <= 29 && st.isBenchTarget && Math.random() < 0.24;
+    const canAddFormWatcher = isFnl
+      ? (didPlay && st.games >= 4 && mRating >= 7.2 && watch.heat >= 44 && Math.random() < 0.22)
+      : (didPlay && st.games >= 2 && mRating >= 6.8 && watch.heat >= 30);
+    const canAddBenchWatcher = !canAddFormWatcher && isBenchSpot && clubDone >= (isFnl ? 5 : 2) && baseOvr >= 67 && age <= 29 && st.isBenchTarget && Math.random() < (isFnl ? 0.045 : 0.24);
 
-    if (watch.watchedClubs.length < MAX_WATCHERS_PER_PLAYER && countRuClubWatched(clubObj.id) < 6 && (canAddFormWatcher || canAddBenchWatcher)) {
+    if (watch.watchedClubs.length < maxWatchersThisPlayer && countRuClubWatched(clubObj.id) < maxClubWatched && (canAddFormWatcher || canAddBenchWatcher)) {
       const targetPool = canAddBenchWatcher ? eligibleBenchPool : eligibleFormPool;
       const availableWatchers = targetPool.filter((c) =>
+        (!isFnl || isForeignClubAllowedForFnl(c)) &&
         !currentWatcherIds.has(c.id) &&
         Number(watch.droppedClubs[c.id] || 0) <= clubDone &&
-        countForeignClubWatching(c.id) < 3
+        countForeignClubWatching(c.id) < (isFnl ? 2 : 3)
       );
       if (availableWatchers.length) {
-        // Если игрок яркий — к нему могут подключиться сразу 1-2 клуба
-        const shouldJoin = watch.watchedClubs.length === 0 || (canAddFormWatcher && (mRating >= 7.5 || watch.heat >= 55) && Math.random() < 0.45) || (canAddBenchWatcher && Math.random() < 0.35);
+        const shouldJoin = isFnl
+          ? watch.watchedClubs.length === 0
+          : (watch.watchedClubs.length === 0 || (canAddFormWatcher && (mRating >= 7.5 || watch.heat >= 55) && Math.random() < 0.45) || (canAddBenchWatcher && Math.random() < 0.35));
         if (shouldJoin) {
           const picked = availableWatchers[Math.floor(Math.random() * availableWatchers.length)];
           watch.watchedClubs.push({
@@ -6466,17 +6562,20 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
     syncWatchSummary(watch);
 
     // 4. Проверка готовности каждого наблюдателя сделать официальное предложение (выкуп или аренда)
-    if (leagueRateBlocked || !watch.watchedClubs.length) continue;
+    const activeLeagueRateBlocked = isFnl ? fnlLeagueRateBlocked : leagueRateBlocked;
+    if (activeLeagueRateBlocked || !watch.watchedClubs.length) continue;
 
     const clubPendingCount = db2.foreignOffers.filter((o: any) => o.clubId === clubObj.id && o.status === "pending").length;
-    if (clubPendingCount >= 2) continue;
+    if (clubPendingCount >= (isFnl ? 1 : 2)) continue;
 
     const clubSeasonAutoOffers = db2.foreignOffers.filter((o: any) =>
       o.clubId === clubObj.id && (!o.season || o.season === targetSeason) && o.isAuto !== false
     );
-    if (clubSeasonAutoOffers.length >= MAX_FOREIGN_OFFERS_PER_RU_CLUB_SEASON) continue;
+    const maxOffersClubSeason = isFnl ? MAX_FOREIGN_OFFERS_PER_FNL_CLUB_SEASON : MAX_FOREIGN_OFFERS_PER_RU_CLUB_SEASON;
+    if (clubSeasonAutoOffers.length >= maxOffersClubSeason) continue;
     const lastRuClubMatchIdx = clubSeasonAutoOffers.reduce((mx: number, o: any) => Math.max(mx, Number(o.clubMatchIndex || 0)), -999);
-    if (lastRuClubMatchIdx >= 0 && (clubDone - lastRuClubMatchIdx) < FOREIGN_RU_CLUB_MATCH_GAP) continue;
+    const clubMatchGap = isFnl ? FOREIGN_FNL_CLUB_MATCH_GAP : FOREIGN_RU_CLUB_MATCH_GAP;
+    if (lastRuClubMatchIdx >= 0 && (clubDone - lastRuClubMatchIdx) < clubMatchGap) continue;
 
     const recentlyRejected = db2.foreignOffers.some((o: any) =>
       (o.pid === pid || o.playerId === pid) &&
@@ -6489,11 +6588,12 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
     for (const wItem of watch.watchedClubs) {
       const watchedClub = FOREIGN_CLUBS.find((c) => c.id === wItem.clubId);
       if (!watchedClub || !getForeignClubQuota(db2, watchedClub, targetSeason).eligible) continue;
+      if (isFnl && !isForeignClubAllowedForFnl(watchedClub)) continue;
       const buyerTier = getForeignClubTier(watchedClub);
       const isBenchWatch = wItem.focus === "bench_depth";
 
       if (isBenchWatch) {
-        if (wItem.watchedMatches < 3 || Number(wItem.heat || 0) < 56) continue;
+        if (wItem.watchedMatches < (isFnl ? 4 : 3) || Number(wItem.heat || 0) < (isFnl ? 68 : 56)) continue;
         if (baseOvr < 66) continue;
         const benchPriority = 85 + Math.max(0, baseOvr - 66) * 2.2 + (age <= 24 ? 8 : 0) + Number(wItem.heat || 0) * 0.35;
         readyCandidates.push({
@@ -6513,13 +6613,15 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
         continue;
       }
 
-      if (!didPlay || mRating < 6.7) continue;
-      const tierMinGames = buyerTier === "top"
-        ? (age <= 21 ? 7 : 9)
-        : buyerTier === "mid"
-          ? (age <= 22 ? 5 : 6)
-          : (age <= 22 ? 3 : 4);
-      const tierHeatGate = buyerTier === "top" ? 86 : buyerTier === "mid" ? 74 : 62;
+      if (!didPlay || mRating < (isFnl ? 7.0 : 6.7)) continue;
+      const tierMinGames = isFnl
+        ? (age <= 22 ? 5 : 6)
+        : buyerTier === "top"
+          ? (age <= 21 ? 7 : 9)
+          : buyerTier === "mid"
+            ? (age <= 22 ? 5 : 6)
+            : (age <= 22 ? 3 : 4);
+      const tierHeatGate = isFnl ? 76 : (buyerTier === "top" ? 86 : buyerTier === "mid" ? 74 : 62);
       if (st.games < tierMinGames) continue;
 
       const ratingBar = buyerTier === "top" ? (isDef || isGk ? 7.30 : 7.38) : buyerTier === "mid" ? (isDef || isGk ? 7.05 : 7.12) : (isDef || isGk ? 6.78 : 6.85);
@@ -6529,7 +6631,7 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
         ? (st.cleanSheets >= (buyerTier === "top" ? 4 : 2) || (st.saves / Math.max(1, st.games)) >= 3.0) && st.avgRating >= 6.85
         : (st.goals + st.assists >= (buyerTier === "top" ? 6 : 3) && st.avgRating >= 6.85);
       const youngBreakout = age <= 23 && baseOvr >= 71 && st.avgRating >= (buyerTier === "top" ? 7.25 : 6.90) && st.games >= tierMinGames;
-      const lowerDepthOption = (buyerTier === "lower" || buyerTier === "modest") && st.avgRating >= 6.70 && baseOvr >= 68;
+      const lowerDepthOption = (buyerTier === "lower" || buyerTier === "modest") && st.avgRating >= (isFnl ? 6.95 : 6.70) && baseOvr >= 68;
 
       if (!(strongSeasonRating || strongLast5Form || strongOutput || youngBreakout || lowerDepthOption)) continue;
       if (Number(wItem.heat || watch.heat || 0) < tierHeatGate) continue;
@@ -6556,32 +6658,39 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
         watchedClub,
         buyerTier,
         isBenchOffer: false,
-        preferLoan: buyerTier === "lower" || buyerTier === "modest" ? Math.random() < 0.42 : (age <= 22 && baseOvr < 76 && Math.random() < 0.38),
+        preferLoan: buyerTier === "lower" || buyerTier === "modest" ? Math.random() < 0.45 : (age <= 22 && baseOvr < 76 && Math.random() < 0.38),
         priority: seasonPriority
       });
     }
   }
 
-  if (leagueRateBlocked || !readyCandidates.length) return [];
+  if (!readyCandidates.length) return [];
   readyCandidates.sort((a, b) => b.priority - a.priority);
 
   const createdOffers: any[] = [];
   const usedPids = new Set<string>();
   const usedBuyerIds = new Set<string>();
+  let createdFnlCount = 0;
+  let createdNonFnlCount = 0;
 
   for (const cand of readyCandidates) {
+    const isCandFnl = !!cand.clubCtx?.isFnl;
+    if (isCandFnl && (fnlLeagueRateBlocked || createdFnlCount >= 1)) continue;
+    if (!isCandFnl && (leagueRateBlocked || createdNonFnlCount >= 2)) continue;
     if (createdOffers.length >= 2) break;
     if (usedPids.has(cand.pObj.id) || usedBuyerIds.has(cand.watchedClub.id)) continue;
     if (!getForeignClubQuota(db2, cand.watchedClub, targetSeason).eligible) continue;
 
     const wHeat = Number(cand.watcher?.heat || cand.watch?.heat || 60);
-    const baseProb = cand.isBenchOffer
-      ? (wHeat >= 75 ? 0.36 : 0.24)
-      : cand.buyerTier === "top"
-        ? (wHeat >= 92 ? 0.16 : 0.09)
-        : cand.buyerTier === "mid"
-          ? (wHeat >= 84 ? 0.22 : 0.14)
-          : (wHeat >= 76 ? 0.28 : 0.18);
+    const baseProb = isCandFnl
+      ? (cand.isBenchOffer ? 0.05 : (wHeat >= 86 ? 0.09 : 0.06))
+      : cand.isBenchOffer
+        ? (wHeat >= 75 ? 0.36 : 0.24)
+        : cand.buyerTier === "top"
+          ? (wHeat >= 92 ? 0.16 : 0.09)
+          : cand.buyerTier === "mid"
+            ? (wHeat >= 84 ? 0.22 : 0.14)
+            : (wHeat >= 76 ? 0.28 : 0.18);
     if (Math.random() > baseProb) continue;
 
     const summary = formatSeasonSummaryText(cand.pObj, cand.st);
@@ -6603,7 +6712,7 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
     });
     offer.autoRoundKey = roundKey;
     offer.isAuto = true;
-    offer.autoLeagueMatchIndex = leagueDone;
+    offer.autoLeagueMatchIndex = isCandFnl ? fnlDone : leagueDone;
     offer.clubMatchIndex = cand.clubDone;
 
     // Убираем из списка наблюдателей только этот клуб, остальные (если следят за игроком) остаются!
@@ -6637,6 +6746,8 @@ async function checkForeignInterestAfterMatch(db2: any, match: any, fixture: any
       foreignOfferId: offer.id
     });
     createdOffers.push(offer);
+    if (isCandFnl) createdFnlCount++;
+    else createdNonFnlCount++;
     usedPids.add(cand.pObj.id);
     usedBuyerIds.add(cand.watchedClub.id);
   }
