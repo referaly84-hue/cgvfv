@@ -2700,9 +2700,11 @@ function getSecretsCandidatePaths(): string[] {
   };
   if (process.env.SECRETS_FILE) pushUnique(path3.resolve(process.env.SECRETS_FILE));
   pushUnique(path3.resolve("secrets.json"));
+  pushUnique(path3.resolve("secret", "secrets.json"));
   try {
     const modDir = path3.dirname(fileURLToPath(import.meta.url));
     pushUnique(path3.join(modDir, "secrets.json"));
+    pushUnique(path3.join(modDir, "secret", "secrets.json"));
     pushUnique(path3.resolve("data", "secrets.json"));
     pushUnique(path3.join(modDir, "data", "secrets.json"));
   } catch {
@@ -6864,6 +6866,8 @@ function hasPopulatedSecretsObj(sec: any): boolean {
   }
   if (String(sec.workerUrl || "").trim() || String(sec.workerSecret || "").trim()) return true;
   if (String(sec.adminCode || "").trim()) return true;
+  if (String(sec.flyeroApiKey || sec.flyeroKey || sec.flyerApiKey || sec.flyerKey || "").trim()) return true;
+  if (String(sec.linkniSellCode || "").trim()) return true;
   return false;
 }
 function resolveSecretsFilePath() {
@@ -6944,6 +6948,7 @@ function getSecretsStatus() {
   if (!fileExists && envSec) location = "env:SECRETS_JSON";
   else if (target.startsWith("/etc/secrets/")) location = "/etc/secrets/secrets.json";
   else if (target.startsWith("/run/secrets/")) location = "/run/secrets/secrets.json";
+  else if (target.includes(`${path3.sep}secret${path3.sep}`)) location = "secret/secrets.json";
   else if (target.includes(`${path3.sep}data${path3.sep}`)) location = "data/secrets.json";
   return {
     exists,
@@ -7044,6 +7049,132 @@ function syncSecretsFromDisk(force = false) {
     return false;
   }
 }
+function cleanSecretKeyValue(raw: any): string {
+  let s = String(raw || "").replace(/^\uFEFF/, "").trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s || s.includes("\u2022") || /^(MY_|YOUR_|PLACEHOLDER|EXAMPLE)/i.test(s)) return "";
+  return s;
+}
+function extractFlyeroKeyFromObj(obj: any): string {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
+  const candidates = [
+    obj.flyeroApiKey,
+    obj.flyeroKey,
+    obj.flyerApiKey,
+    obj.flyerKey,
+    obj.FLYERO_API_KEY,
+    obj.FLYER_API_KEY,
+    obj.flyero?.apiKey,
+    obj.flyero?.key,
+    obj.flyer?.apiKey,
+    obj.flyer?.key,
+    obj.apiKey,
+    obj.api_key,
+    obj.key,
+    obj.token,
+  ];
+  for (const c of candidates) {
+    const clean = cleanSecretKeyValue(c);
+    if (clean) return clean;
+  }
+  return "";
+}
+function resolveFlyeroApiKey(): string {
+  const fromEnv = cleanSecretKeyValue(process.env.FLYERO_API_KEY || process.env.FLYER_API_KEY);
+  if (fromEnv) return fromEnv;
+  const sec = readSecretsFile();
+  const fromSec = extractFlyeroKeyFromObj(sec);
+  if (fromSec) return fromSec;
+
+  const secretDirs: string[] = [];
+  const pushDir = (d: string) => {
+    if (d && !secretDirs.includes(d)) secretDirs.push(d);
+  };
+  pushDir(path3.resolve("secret"));
+  try {
+    const modDir = path3.dirname(fileURLToPath(import.meta.url));
+    pushDir(path3.join(modDir, "secret"));
+  } catch {}
+  pushDir("/etc/secrets");
+  pushDir("/run/secrets");
+
+  const priorityFiles = [
+    "flyero.key",
+    "flyero.txt",
+    "flyero",
+    "flyero.json",
+    "flyer.key",
+    "flyer.txt",
+    "flyer",
+    "flyer.json",
+    "flyero_api_key",
+    "flyero_api_key.txt",
+    "secrets.json",
+    ".env",
+  ];
+
+  const readFlyeroFromFile = (fullPath: string): string => {
+    try {
+      if (!fs3.existsSync(fullPath)) return "";
+      const st = fs3.statSync(fullPath);
+      if (!st.isFile() || st.size <= 0 || st.size > 65536) return "";
+      const raw = fs3.readFileSync(fullPath, "utf8").replace(/^\uFEFF/, "").trim();
+      if (!raw) return "";
+      if (fullPath.endsWith(".json") || raw.startsWith("{")) {
+        try {
+          return extractFlyeroKeyFromObj(JSON.parse(raw));
+        } catch {
+          return "";
+        }
+      }
+      for (const line of raw.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t || t.startsWith("#")) continue;
+        const eqIdx = t.indexOf("=");
+        if (eqIdx > 0) {
+          const lhs = t.slice(0, eqIdx).trim().toUpperCase();
+          const rhs = cleanSecretKeyValue(t.slice(eqIdx + 1));
+          if (/FLYER/.test(lhs) && rhs) return rhs;
+          if ((lhs === "KEY" || lhs === "API_KEY" || lhs === "TOKEN") && rhs) return rhs;
+          continue;
+        }
+        const plain = cleanSecretKeyValue(t);
+        if (plain && !/\s/.test(plain)) return plain;
+      }
+    } catch {}
+    return "";
+  };
+
+  for (const dir of secretDirs) {
+    try {
+      if (!fs3.existsSync(dir)) continue;
+      for (const name of priorityFiles) {
+        const val = readFlyeroFromFile(path3.join(dir, name));
+        if (val) return val;
+      }
+      if (dir.endsWith(`${path3.sep}secret`) || path3.basename(dir) === "secret") {
+        const entries = fs3.readdirSync(dir);
+        for (const entry of entries) {
+          if (priorityFiles.includes(entry) || entry.endsWith(".example") || entry.startsWith("README")) continue;
+          const val = readFlyeroFromFile(path3.join(dir, entry));
+          if (val) return val;
+        }
+      }
+    } catch {}
+  }
+  return "";
+}
+function resolveLinkniSellCode(): string {
+  const fromDb = cleanSecretKeyValue(db?.settings?.linkniSellCode);
+  if (fromDb && /^[A-Za-z0-9_-]{2,32}$/.test(fromDb)) return fromDb;
+  const fromEnv = cleanSecretKeyValue(process.env.LINKNI_SELL_CODE);
+  if (fromEnv && /^[A-Za-z0-9_-]{2,32}$/.test(fromEnv)) return fromEnv;
+  const fromSec = cleanSecretKeyValue(readSecretsFile().linkniSellCode);
+  if (fromSec && /^[A-Za-z0-9_-]{2,32}$/.test(fromSec)) return fromSec;
+  return "12t3d";
+}
 var HARDCODED = {
   get geminiKeys() { const s = readSecretsFile(); return secList(s.geminiKeys, s.geminiKey); },
   get mistralKeys() { const s = readSecretsFile(); return secList(s.mistralKeys, s.mistralKey); },
@@ -7059,7 +7190,9 @@ var HARDCODED = {
   get tgChat() { return String(readSecretsFile().tgChat || "").trim(); },
   get adminCode() { return readSecretsFile().adminCode || ""; },
   get workerUrl() { return String(readSecretsFile().workerUrl || process.env.GEMINI_PROXY_URL || "").trim(); },
-  get workerSecret() { return String(readSecretsFile().workerSecret || process.env.GEMINI_PROXY_SECRET || "").trim(); }
+  get workerSecret() { return String(readSecretsFile().workerSecret || process.env.GEMINI_PROXY_SECRET || "").trim(); },
+  get flyeroApiKey() { return resolveFlyeroApiKey(); },
+  get linkniSellCode() { return resolveLinkniSellCode(); }
 };
 var HARDCODED_LEGACY = {
   geminiKeys: [],
@@ -20900,7 +21033,7 @@ app.use(compression({
   }
 }));
 app.use((req, res, next) => {
-  if (/(?:^|\/)secrets[^/]*\.json$/i.test(req.path)) {
+  if (/(?:^|\/)secrets[^/]*\.json$/i.test(req.path) || (!req.path.startsWith("/api/") && /(?:^|\/)(?:secret(?:\/|$)|[^/]+\.(?:key|env)$)/i.test(req.path))) {
     return res.status(403).send("Forbidden");
   }
   next();
@@ -22906,7 +23039,9 @@ app.get("/api/admin/secrets", admin, async (req, res) => {
     openrouterModel: HARDCODED.openrouterModel,
     hasTgToken: !!tgToken(),
     tgChat: tgChat(),
-    hasAdminCode: !!(process.env.ADMIN_CODE || sec.adminCode || db.settings?.adminCode)
+    hasAdminCode: !!(process.env.ADMIN_CODE || sec.adminCode || db.settings?.adminCode),
+    hasFlyeroApiKey: !!resolveFlyeroApiKey(),
+    linkniSellCode: resolveLinkniSellCode()
   });
 });
 app.post("/api/admin/secrets/import", admin, async (req, res) => {
@@ -22980,6 +23115,13 @@ app.post("/api/admin/secrets/import", admin, async (req, res) => {
     codeReg.admin = updates.adminCode;
     saveCodeRegistry();
   }
+  const impFlyero = extractFlyeroKeyFromObj(obj);
+  if (impFlyero) {
+    updates.flyeroApiKey = impFlyero;
+  }
+  if (typeof obj.linkniSellCode === "string" && obj.linkniSellCode.trim()) {
+    updates.linkniSellCode = obj.linkniSellCode.trim();
+  }
   if (!saveSecretsFile(updates)) {
     return fail(res, "Не удалось сохранить secrets.json на диск");
   }
@@ -23003,6 +23145,8 @@ app.post("/api/admin/secrets/import", admin, async (req, res) => {
     mistralCount: HARDCODED.mistralKeys.length,
     openrouterCount: HARDCODED.openrouterKeys.length,
     hasTgToken: !!tgToken(),
+    hasFlyeroApiKey: !!resolveFlyeroApiKey(),
+    linkniSellCode: resolveLinkniSellCode(),
     workerUrl: workerBase()
   });
 });
@@ -33869,7 +34013,9 @@ function getAdsCtx(): AdServerContext {
     ensureInitialBudgets,
     compName: (id: string) => db.comps?.find((c: any) => c.id === id)?.name || id,
     getTgBotToken: tgToken,
-    getSiteUrl: () => String(db.settings.siteUrl || process.env.APP_URL || "").trim().replace(/\/+$/, "")
+    getSiteUrl: () => String(db.settings.siteUrl || process.env.APP_URL || "").trim().replace(/\/+$/, ""),
+    getFlyeroApiKey: resolveFlyeroApiKey,
+    getLinkniSellCode: resolveLinkniSellCode
   };
 }
 registerAdsAndPredictionsRoutes(app, getAdsCtx());

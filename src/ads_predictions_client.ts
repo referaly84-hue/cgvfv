@@ -159,7 +159,7 @@ function ensureExtStyles() {
     }
     .pred-ads-grid{
       display:grid;
-      grid-template-columns:repeat(3,minmax(0,1fr));
+      grid-template-columns:repeat(auto-fit,minmax(205px,1fr));
       gap:10px;
     }
     .sp-cards-grid{
@@ -1043,6 +1043,92 @@ function ensureExtStyles() {
       line-height:1.35;
       word-break:break-word;
     }
+    .coin-offer-btn.linkni-card{
+      background:linear-gradient(155deg,#172554 0%,#1e3a8a 100%);
+      border-color:#2563eb;
+      color:#ffffff;
+    }
+    .coin-offer-btn.linkni-card::after{
+      border-color:rgba(147,197,253,0.18);
+    }
+    .coin-offer-btn.linkni-card:hover:not(:disabled){
+      border-color:#60a5fa;
+      background:linear-gradient(155deg,#1e3a8a 0%,#1d4ed8 100%);
+      box-shadow:0 8px 18px rgba(30,58,138,0.22);
+    }
+    .coin-offer-btn.linkni-card .coin-offer-ico{
+      background:rgba(255,255,255,0.12);
+      border-color:rgba(191,219,254,0.3);
+      color:#bfdbfe;
+    }
+    .coin-offer-btn.linkni-card .coin-offer-name{color:#ffffff}
+    .coin-offer-btn.linkni-card .coin-offer-meta{color:#bfdbfe}
+    .coin-offer-btn.linkni-card .coin-offer-track{background:rgba(255,255,255,0.18)}
+    .coin-offer-btn.linkni-card .coin-offer-fill{background:#60a5fa}
+    .coin-offer-btn.linkni-card .coin-offer-count{color:#dbeafe}
+    .flyero-gate-backdrop{
+      position:fixed;
+      inset:0;
+      z-index:99999;
+      background:rgba(7,24,17,0.88);
+      backdrop-filter:blur(6px);
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      padding:16px;
+      overflow-y:auto;
+    }
+    .flyero-gate-card{
+      width:100%;
+      max-width:480px;
+      background:#ffffff;
+      border-radius:16px;
+      border:1px solid #c3d8cb;
+      box-shadow:0 24px 60px rgba(0,0,0,0.45);
+      overflow:hidden;
+    }
+    .flyero-gate-head{
+      background:linear-gradient(135deg,#0b281c 0%,#144530 100%);
+      color:#ffffff;
+      padding:18px 20px;
+      border-bottom:1px solid #1d583e;
+    }
+    .flyero-gate-head h3{
+      margin:0 0 4px;
+      font:700 18px Unbounded,sans-serif;
+      color:#ffffff;
+    }
+    .flyero-gate-body{
+      padding:16px 20px 20px;
+      display:flex;
+      flex-direction:column;
+      gap:12px;
+    }
+    .flyero-task-row{
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:10px;
+      padding:11px 12px;
+      border:1px solid var(--line);
+      border-radius:11px;
+      background:#f8fbf9;
+    }
+    .flyero-task-info{
+      display:flex;
+      align-items:center;
+      gap:10px;
+      min-width:0;
+      flex:1;
+    }
+    .flyero-task-ava{
+      width:36px;
+      height:36px;
+      border-radius:10px;
+      object-fit:cover;
+      flex-shrink:0;
+      border:1px solid var(--line);
+    }
   `;
 }
 
@@ -1701,6 +1787,394 @@ export async function runAdsgramBlock(
   }
 }
 
+function safeExternalUrl(raw: any): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^(?:t\.me|telegram\.me)\//i.test(s)) s = 'https://' + s;
+  if (/^https?:\/\//i.test(s) || /^tg:\/\//i.test(s)) return s;
+  return '';
+}
+
+function openExternalSafeUrl(rawUrl: string) {
+  const safe = safeExternalUrl(rawUrl);
+  if (!safe) return;
+  const wa = window.Telegram?.WebApp;
+  const normalizedTg = safe.replace(/^https?:\/\/telegram\.me\//i, 'https://t.me/');
+  try {
+    if (wa && (/^https:\/\/t\.me\//i.test(normalizedTg) || /^tg:\/\//i.test(normalizedTg))) {
+      if (typeof wa.openTelegramLink === 'function' && /^https:\/\/t\.me\//i.test(normalizedTg)) {
+        wa.openTelegramLink(normalizedTg);
+        return;
+      }
+    }
+    if (wa && typeof wa.openLink === 'function' && /^https?:\/\//i.test(safe)) {
+      wa.openLink(safe);
+      return;
+    }
+  } catch {}
+  try {
+    const a = document.createElement('a');
+    a.href = normalizedTg;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { try { a.remove(); } catch {} }, 250);
+  } catch {}
+}
+
+let flyeroBootPromise: Promise<boolean> | null = null;
+
+export async function ensureFlyeroStartupGate(opts?: { forceCheck?: boolean }): Promise<boolean> {
+  if (flyeroBootPromise && !opts?.forceCheck) return flyeroBootPromise;
+  const runner = (async () => {
+    ensureExtStyles();
+    const { api, e, toast } = B();
+    const wa = window.Telegram?.WebApp;
+    const tgInitData = typeof wa?.initData === 'string' ? wa.initData : '';
+    const tgUser = wa?.initDataUnsafe?.user || null;
+
+    let res: any;
+    try {
+      res = await api('/ads/flyero/status', {
+        tgInitData,
+        tgUser,
+        forceCheck: !!opts?.forceCheck,
+        languageCode: tgUser?.language_code || 'ru',
+      });
+    } catch {
+      return true;
+    }
+    if (!res || res.passed || !res.required) {
+      return true;
+    }
+
+    return await new Promise<boolean>((resolve) => {
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+
+      let sessionToken = String(res.sessionToken || '');
+      let tasks: any[] = Array.isArray(res.tasks) ? res.tasks : [];
+      let statusMsg = String(res.message || '');
+      let checking = false;
+      const visitedSigs = new Set<string>();
+
+      const root = document.createElement('div');
+      root.className = 'flyero-gate-backdrop';
+      root.id = 'flyero_startup_gate';
+
+      const finish = () => {
+        document.body.style.overflow = prevOverflow;
+        try { root.remove(); } catch {}
+        resolve(true);
+      };
+
+      const renderGate = () => {
+        const outsideTg = !!res.outsideTelegram && !tasks.length;
+        root.innerHTML = `
+          <div class="flyero-gate-card" role="dialog" aria-modal="true" aria-label="Обязательная проверка спонсоров Flyero">
+            <div class="flyero-gate-head">
+              <h3>Обязательная проверка перед запуском</h3>
+              <div style="font-size:12.5px;color:#cde2d4;line-height:1.45">
+                Поддержите спонсоров лиги через <b>Flyero</b>, чтобы продолжить игру.
+              </div>
+            </div>
+            <div class="flyero-gate-body">
+              ${outsideTg
+                ? `<div class="warn">${e(statusMsg || 'Откройте приложение внутри Telegram Mini App для прохождения проверки Flyero.')}</div>`
+                : `
+                  <div style="display:flex;flex-direction:column;gap:8px">
+                    ${tasks.map((t, idx) => {
+                      const primaryUrl = Array.isArray(t.links) && t.links[0] ? safeExternalUrl(t.links[0]) : '';
+                      const visited = visitedSigs.has(String(t.signature));
+                      return `
+                        <div class="flyero-task-row">
+                          <div class="flyero-task-info">
+                            ${t.photo ? `<img class="flyero-task-ava" src="${e(safeExternalUrl(t.photo))}" alt="" onerror="this.style.display='none'">` : ''}
+                            <div style="min-width:0">
+                              <div style="font-weight:700;font-size:13.5px;color:#0f172a;line-height:1.25">${e(t.title || `Спонсор #${idx + 1}`)}</div>
+                              <div class="small muted">${visited ? '✓ Ссылка открыта' : 'Нажмите «Подписаться» и вернитесь сюда'}</div>
+                            </div>
+                          </div>
+                          ${primaryUrl ? `<button type="button" class="btn sm" data-fly-open="${idx}" style="white-space:nowrap">${visited ? 'Открыть ещё' : 'Подписаться'}</button>` : ''}
+                        </div>`;
+                    }).join('')}
+                  </div>
+                  ${statusMsg ? `<div class="small" id="fly_status_msg" style="padding:8px 10px;border-radius:8px;background:#fef3c7;color:#92400e;border:1px solid #fde68a">${e(statusMsg)}</div>` : ''}
+                  <button type="button" class="btn" id="fly_verify_btn" ${checking ? 'disabled' : ''} style="width:100%;min-height:44px;font-weight:700">
+                    ${checking ? 'Проверяем подписки…' : 'Проверить и войти в игру'}
+                  </button>
+                `}
+            </div>
+          </div>
+        `;
+
+        root.querySelectorAll('[data-fly-open]').forEach((btn) => {
+          (btn as HTMLButtonElement).onclick = () => {
+            const idx = Number((btn as HTMLElement).dataset.flyOpen || 0);
+            const t = tasks[idx];
+            const url = t?.links?.[0];
+            if (url) {
+              visitedSigs.add(String(t.signature));
+              openExternalSafeUrl(url);
+              renderGate();
+            }
+          };
+        });
+
+        const verifyBtn = root.querySelector('#fly_verify_btn') as HTMLButtonElement | null;
+        if (verifyBtn) {
+          verifyBtn.onclick = async () => {
+            if (checking) return;
+            checking = true;
+            statusMsg = '';
+            renderGate();
+            try {
+              const vr = await api('/ads/flyero/verify', {
+                sessionToken,
+                tgInitData,
+                tgUser,
+                languageCode: tgUser?.language_code || 'ru',
+              });
+              if (vr?.passed) {
+                toast(vr.message || 'Проверка Flyero пройдена!');
+                finish();
+                return;
+              }
+              tasks = Array.isArray(vr?.tasks) ? vr.tasks : tasks;
+              statusMsg = vr?.message || 'Подписка ещё не подтверждена. Откройте ссылки выше и повторите.';
+            } catch (err: any) {
+              statusMsg = err?.message || 'Ошибка проверки Flyero';
+            } finally {
+              checking = false;
+              if (root.isConnected) renderGate();
+            }
+          };
+        }
+      };
+
+      document.body.appendChild(root);
+      renderGate();
+    });
+  })();
+
+  flyeroBootPromise = runner;
+  return runner;
+}
+
+export async function runLinkniFlow(
+  placement: 'sponsors' | 'predictions',
+  opts?: { teamId?: string; onCredited?: (res: any) => void }
+): Promise<any | null> {
+  ensureExtStyles();
+  const { api, e, toast, modal } = B();
+  const wa = window.Telegram?.WebApp;
+  const tgInitData = typeof wa?.initData === 'string' ? wa.initData : '';
+  const tgUser = wa?.initDataUnsafe?.user || null;
+
+  let startRes: any;
+  try {
+    startRes = await api('/ads/linkni/start', {
+      placement,
+      ...(opts?.teamId ? { teamId: opts.teamId } : {}),
+      tgInitData,
+      tgUser,
+    });
+  } catch (err: any) {
+    toast(err?.message || 'Не удалось запустить задание Linkni', true);
+    return null;
+  }
+
+  if (!startRes?.sessionToken || !startRes?.url) {
+    toast('Сервер не вернул ссылку Linkni', true);
+    return null;
+  }
+
+  return await new Promise((resolve) => {
+    let settled = false;
+    let openedOnce = false;
+    let pollTimer: any = null;
+    let pollCount = 0;
+    let inFlightCheck = false;
+
+    const cleanup = () => {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      document.removeEventListener('visibilitychange', onReturnToApp);
+      window.removeEventListener('focus', onReturnToApp);
+    };
+
+    const html = `
+      <div style="min-width:280px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
+          <div>
+            <h3 style="margin:0 0 2px">Linkni — Партнёрское задание</h3>
+            <div class="small muted">${placement === 'sponsors' ? 'Спонсорская программа клуба' : 'Пополнение монет для прогнозов'}</div>
+          </div>
+          <span class="adcab-badge info" style="font-size:13px;padding:4px 10px">${e(startRes.rewardText || '')}</span>
+        </div>
+
+        <div class="small" style="line-height:1.5;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px">
+          <div><b>1.</b> Нажмите <b>«Открыть Linkni»</b> и подпишитесь на предложенных спонсоров в Telegram.</div>
+          <div style="margin-top:4px"><b>2.</b> Вернитесь в приложение — награда начислится автоматически (либо нажмите <b>«Проверить подписку»</b>).</div>
+          <div class="muted" style="margin-top:6px;font-size:11.5px">Код источника: <code>${e(startRes.subCode)}</code></div>
+        </div>
+
+        <div id="linkni_status_box" class="small muted" style="min-height:20px;margin-bottom:12px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0">
+          Нажмите «Открыть Linkni», чтобы перейти к заданию.
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button type="button" class="btn" id="linkni_open_btn" style="width:100%;min-height:44px;background:#1d4ed8">Открыть Linkni →</button>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn alt" id="linkni_check_btn" style="flex:1;min-height:40px">Проверить подписку</button>
+            <button type="button" class="btn alt" id="linkni_close_btn" style="min-height:40px">Закрыть</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    let closeModalRef: () => void = () => {};
+
+    const doCheck = async (silentPending = false) => {
+      if (settled || inFlightCheck) return;
+      inFlightCheck = true;
+      const box = document.getElementById('linkni_status_box');
+      const chkBtn = document.getElementById('linkni_check_btn') as HTMLButtonElement | null;
+      if (chkBtn && !silentPending) chkBtn.disabled = true;
+      try {
+        const chk = await api('/ads/linkni/check', {
+          sessionToken: startRes.sessionToken,
+          tgInitData,
+          tgUser,
+        });
+        if (chk?.credited) {
+          settled = true;
+          cleanup();
+          toast(chk.message || 'Награда Linkni начислена!');
+          try { opts?.onCredited?.(chk); } catch {}
+          closeModalRef();
+          resolve(chk);
+          return;
+        }
+        if (chk?.status === 'no_sponsors') {
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          if (box) {
+            box.style.background = '#fef3c7';
+            box.style.color = '#92400e';
+            box.style.borderColor = '#fde68a';
+            box.textContent = chk.message || 'В Linkni сейчас нет доступных спонсоров для вас.';
+          }
+          return;
+        }
+        if (chk?.status === 'not_subscribed') {
+          if (box) {
+            box.style.background = '#fef2f2';
+            box.style.color = '#991b1b';
+            box.style.borderColor = '#fecaca';
+            box.textContent = chk.message || 'Подписка ещё не завершена. Подпишитесь и проверьте снова.';
+          }
+          return;
+        }
+        if (!silentPending && box) {
+          box.style.background = '#eff6ff';
+          box.style.color = '#1e40af';
+          box.style.borderColor = '#bfdbfe';
+          box.textContent = chk?.message || 'Ожидаем подтверждение подписки от Linkni…';
+        }
+      } catch (err: any) {
+        if (!silentPending && box) {
+          box.style.background = '#fef2f2';
+          box.style.color = '#991b1b';
+          box.style.borderColor = '#fecaca';
+          box.textContent = err?.message || 'Ошибка проверки Linkni';
+        }
+      } finally {
+        inFlightCheck = false;
+        if (chkBtn && document.body.contains(chkBtn)) chkBtn.disabled = false;
+      }
+    };
+
+    const startPolling = () => {
+      if (pollTimer || settled) return;
+      pollTimer = setInterval(() => {
+        if (settled || !document.getElementById('linkni_status_box')) {
+          cleanup();
+          return;
+        }
+        pollCount += 1;
+        if (pollCount > 45) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          return;
+        }
+        doCheck(true);
+      }, 3000);
+    };
+
+    const onReturnToApp = () => {
+      if (settled || !openedOnce) return;
+      if (document.visibilityState === 'visible' || document.hasFocus()) {
+        doCheck(true);
+      }
+    };
+
+    modal(html, (el, close) => {
+      closeModalRef = () => {
+        cleanup();
+        close();
+      };
+
+      const openBtn = el.querySelector('#linkni_open_btn') as HTMLButtonElement | null;
+      const checkBtn = el.querySelector('#linkni_check_btn') as HTMLButtonElement | null;
+      const closeBtn = el.querySelector('#linkni_close_btn') as HTMLButtonElement | null;
+      const box = el.querySelector('#linkni_status_box') as HTMLElement | null;
+
+      if (openBtn) {
+        openBtn.onclick = () => {
+          openedOnce = true;
+          openExternalSafeUrl(startRes.url);
+          if (box) {
+            box.style.background = '#eff6ff';
+            box.style.color = '#1e40af';
+            box.style.borderColor = '#bfdbfe';
+            box.textContent = 'Ссылка открыта. После подписки в Linkni вернитесь сюда — статус проверяется автоматически.';
+          }
+          startPolling();
+        };
+      }
+      if (checkBtn) {
+        checkBtn.onclick = () => doCheck(false);
+      }
+      if (closeBtn) {
+        closeBtn.onclick = () => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            resolve(null);
+          }
+          close();
+        };
+      }
+
+      document.addEventListener('visibilitychange', onReturnToApp);
+      window.addEventListener('focus', onReturnToApp);
+
+      const obs = new MutationObserver(() => {
+        if (!document.body.contains(el)) {
+          obs.disconnect();
+          if (!settled) {
+            settled = true;
+            cleanup();
+            resolve(null);
+          }
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    });
+  });
+}
+
 // ─── Club Tab: Sponsors + RFS Bonus ───────────────────────────────────────────
 let sponsorTimerHandle: any = null;
 
@@ -1789,6 +2263,40 @@ export function renderClubSponsorsTab(cb: HTMLElement, c: any, reloadClub: () =>
 
       <div class="sp-cards-grid">${sponsorCards}</div>
     </div>
+
+    ${sp.linkni && sp.linkni.enabled !== false ? (() => {
+      const ln = sp.linkni;
+      const lnDone = Number(ln.views || 0) >= Number(ln.maxViews || 10);
+      const lnCdTarget = Number(ln.nextAvailableAt || 0);
+      const lnInCd = !lnDone && lnCdTarget > nowSp;
+      const lnDisabled = lnDone || lnInCd;
+      const lnPct = Math.min(100, Math.round((Number(ln.views || 0) / Math.max(1, Number(ln.maxViews || 10))) * 100));
+      return `
+      <div class="panel" style="border:1.5px solid #2563eb;background:linear-gradient(135deg,#eff6ff 0%,#ffffff 100%)">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+          <div style="flex:1;min-width:240px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+              <h3 style="margin:0;color:#1e3a8a">${e(ln.name)}</h3>
+              <span class="adcab-badge info">+${fmtEuro(ln.rewardEur)}</span>
+            </div>
+            <div class="small" style="line-height:1.45;margin-bottom:8px">${e(ln.description)}</div>
+            <div style="display:flex;align-items:center;gap:10px;max-width:340px">
+              <div style="flex:1;height:7px;background:#dbeafe;border-radius:99px;overflow:hidden">
+                <div style="height:100%;width:${lnPct}%;background:#2563eb"></div>
+              </div>
+              <span class="small muted" style="font-weight:700;font-variant-numeric:tabular-nums">${ln.views}/${ln.maxViews} за 24ч</span>
+            </div>
+          </div>
+          <button class="btn" id="sp_linkni_btn" ${lnDisabled ? 'disabled' : ''} style="min-height:46px;background:#1d4ed8;font-variant-numeric:tabular-nums;${lnDisabled ? 'opacity:0.55' : ''}">
+            ${lnDone
+              ? `Лимит ${ln.maxViews}/${ln.maxViews} выполнен`
+              : lnInCd
+                ? `<span data-sp-cd="${lnCdTarget}">Перерыв ${fmtShortCooldown(lnCdTarget - nowSp)}</span>`
+                : `Выполнить в Linkni (+${fmtEuro(ln.rewardEur)})`}
+          </button>
+        </div>
+      </div>`;
+    })() : ''}
 
     <div class="panel" style="border:1.5px solid ${sp.rfsUnlocked ? '#15803d' : 'var(--line)'};background:${sp.rfsUnlocked ? '#f0fdf4' : 'var(--panel)'}">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
@@ -1915,6 +2423,22 @@ export function renderClubSponsorsTab(cb: HTMLElement, c: any, reloadClub: () =>
         toast(err?.message || 'Ошибка получения бонуса РФС', true);
       } finally {
         if (document.body.contains(rfsBtn)) rfsBtn.disabled = false;
+      }
+    };
+  }
+
+  const spLinkniBtn = document.getElementById('sp_linkni_btn') as HTMLButtonElement | null;
+  if (spLinkniBtn && !spLinkniBtn.disabled) {
+    spLinkniBtn.onclick = async () => {
+      if (spLinkniBtn.disabled) return;
+      spLinkniBtn.disabled = true;
+      try {
+        await runLinkniFlow('sponsors', {
+          ...teamParam,
+          onCredited: () => reloadClub(),
+        });
+      } finally {
+        if (document.body.contains(spLinkniBtn)) spLinkniBtn.disabled = false;
       }
     };
   }
@@ -2631,6 +3155,34 @@ function renderPredictionsContent(app: HTMLElement, data: any) {
             </div>
           </button>`;
         }).join('')}
+        ${data.linkniOffer && data.linkniOffer.enabled !== false ? (() => {
+          const lo = data.linkniOffer;
+          const maxV = Number(lo.maxViews || 30);
+          const pct = Math.min(100, Math.round((Number(lo.views || 0) / maxV) * 100));
+          const maxed = Number(lo.views || 0) >= maxV;
+          const cdTarget = Number(lo.nextAvailableAt || 0);
+          const nowPr = Date.now();
+          const inCd = !maxed && cdTarget > nowPr;
+          return `
+          <button type="button" class="coin-offer-btn linkni-card" id="pred_linkni_btn" ${(maxed || inCd) ? 'disabled' : ''}>
+            <div class="coin-offer-top">
+              <div class="coin-offer-left">
+                <span class="coin-offer-ico" aria-hidden="true">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                </span>
+                <div style="min-width:0">
+                  <div class="coin-offer-name">Linkni · Спонсоры</div>
+                  <div class="coin-offer-meta">Подписка в Telegram · без 5%</div>
+                </div>
+              </div>
+              <span class="coin-offer-reward" ${inCd ? `data-pred-cd="${cdTarget}" style="background:#fef3c7;color:#92400e"` : ''}>${maxed ? 'Лимит' : inCd ? `⏳ ${fmtShortCooldown(cdTarget - nowPr)}` : `+${lo.rewardCoins} мон.`}</span>
+            </div>
+            <div class="coin-offer-foot">
+              <div class="coin-offer-track"><div class="coin-offer-fill" style="width:${pct}%"></div></div>
+              <span class="coin-offer-count">${lo.views}/${maxV}</span>
+            </div>
+          </button>`;
+        })() : ''}
       </div>
     </div>
 
@@ -2734,6 +3286,21 @@ function renderPredictionsContent(app: HTMLElement, data: any) {
       }
     };
   });
+
+  const predLinkniBtn = document.getElementById('pred_linkni_btn') as HTMLButtonElement | null;
+  if (predLinkniBtn && !predLinkniBtn.disabled) {
+    predLinkniBtn.onclick = async () => {
+      if (predLinkniBtn.disabled) return;
+      predLinkniBtn.disabled = true;
+      try {
+        await runLinkniFlow('predictions', {
+          onCredited: () => renderPredictionsPage(app, { forceReload: true, silent: true }),
+        });
+      } finally {
+        if (document.body.contains(predLinkniBtn)) predLinkniBtn.disabled = false;
+      }
+    };
+  }
 
   // Competition filter & search
   app.querySelectorAll('[data-pred-comp]').forEach((b) => {
@@ -3739,6 +4306,49 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
           </div>
         ` : ''}
 
+        ${(() => {
+          const fly = cfg.flyero || {};
+          const lnk = cfg.linkni || {};
+          return `
+            <div class="grid g2" style="margin-bottom:14px">
+              <div class="panel" style="margin-bottom:0;border-top:3px solid ${fly.configured ? '#16a34a' : '#f59e0b'}">
+                <div class="row sp" style="gap:8px;margin-bottom:6px">
+                  <h3 style="margin:0">Flyero (обязательная реклама при запуске)</h3>
+                  <span class="adcab-badge ${fly.configured ? 'ok' : 'warn'}">${fly.configured ? '✓ Ключ в secret/' : '✕ Ключ не задан'}</span>
+                </div>
+                <div class="small muted" style="line-height:1.45;margin-bottom:10px">
+                  Положите API-ключ Flyero в папку <code>secret/</code> (например, <code>secret/flyero.key</code> или <code>secret/secrets.json</code> поле <code>flyeroApiKey</code>).
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;background:var(--soft);padding:8px;border-radius:8px;margin-bottom:10px;font-variant-numeric:tabular-nums">
+                  <div><div class="small muted">Показов</div><b>${fly.shown || 0}</b></div>
+                  <div><div class="small muted">Пройдено</div><b>${fly.completed || 0}</b></div>
+                  <div><div class="small muted">Активных проп.</div><b>${fly.passedUsersCount || 0}</b></div>
+                </div>
+                <button type="button" class="btn alt sm" id="adcab_test_flyero">▶ Проверить Flyero API</button>
+              </div>
+
+              <div class="panel" style="margin-bottom:0;border-top:3px solid #2563eb">
+                <div class="row sp" style="gap:8px;margin-bottom:6px">
+                  <h3 style="margin:0">Linkni (Спонсоры и Прогнозы)</h3>
+                  <span class="adcab-badge ${lnk.enabled !== false ? 'info' : 'muted'}">sell_code: <code>${e(lnk.sellCode || '12t3d')}</code></span>
+                </div>
+                <div class="small muted" style="line-height:1.45;margin-bottom:8px">
+                  Webhook URL для настроек Linkni:<br>
+                  <code style="user-select:all;word-break:break-all">${e(lnk.webhookUrl || '/webhook')}</code>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;text-align:center;background:var(--soft);padding:8px;border-radius:8px;margin-bottom:10px;font-variant-numeric:tabular-nums">
+                  <div><div class="small muted">Спонсоры Linkni</div><b>${lnk.sponsorCompleted || 0} (${fmtEuro(lnk.sponsorEur || 0)})</b></div>
+                  <div><div class="small muted">Прогнозы Linkni</div><b>${lnk.predictionsCompleted || 0} (${lnk.predictionsCoins || 0} мон.)</b></div>
+                </div>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn alt sm" id="adcab_test_linkni">▶ Проверить Linkni API</button>
+                  <button type="button" class="btn alt sm" id="adcab_copy_linkni_wh">📋 Копировать Webhook</button>
+                </div>
+              </div>
+            </div>
+          `;
+        })()}
+
         <div class="panel">
           <div class="row sp" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
             <div>
@@ -4077,6 +4687,38 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
             </label>
           </div>
 
+          <div style="margin-top:12px;padding:12px 14px;background:var(--soft);border:1px solid var(--line);border-radius:10px">
+            <div style="font-weight:700;font-size:13.5px;margin-bottom:6px">Flyero (стартовая проверка) и Linkni (Спонсоры / Прогнозы)</div>
+            <div class="grid g2" style="margin-bottom:10px">
+              <label class="small" style="display:block">
+                <span>Linkni <code>sell_code</code> (например: <code>12t3d</code>)</span>
+                <input id="adcab_linkni_sell" value="${e(cfg.linkni?.sellCode || '12t3d')}" style="width:100%;margin-top:4px;font-family:monospace">
+              </label>
+              <label class="small" style="display:block">
+                <span>Интервал повторного показа Flyero (часов, 0 = каждый вход)</span>
+                <input type="number" min="0" max="168" id="adcab_flyero_hours" value="${Number(cfg.flyero?.intervalHours ?? 12)}" style="width:100%;margin-top:4px">
+              </label>
+            </div>
+            <div class="small muted" style="line-height:1.5;margin-bottom:8px">
+              <b>Webhook URL для Linkni:</b> <code style="user-select:all;word-break:break-all">${e(cfg.linkni?.webhookUrl || '/webhook')}</code><br>
+              <b>Ключ Flyero:</b> ${cfg.flyero?.configured ? '<span style="color:#15803d;font-weight:700">✓ Обнаружен на сервере (secret/ / secrets.json)</span>' : '<span style="color:#b45309;font-weight:700">✕ Положите ключ в папку secret/ (например, secret/flyero.key)</span>'}
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <label class="small" style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" id="adcab_flyero_enabled" ${cfg.flyero?.enabled !== false ? 'checked' : ''} style="width:auto">
+                <span>Включить обязательную стартовую рекламу Flyero (если ключ задан)</span>
+              </label>
+              <label class="small" style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" id="adcab_flyero_outside_tg" ${cfg.flyero?.requireOutsideTg ? 'checked' : ''} style="width:auto">
+                <span>Требовать Flyero даже при открытии вне Telegram Mini App</span>
+              </label>
+              <label class="small" style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                <input type="checkbox" id="adcab_linkni_enabled" ${cfg.linkni?.enabled !== false ? 'checked' : ''} style="width:auto">
+                <span>Включить партнёрскую рекламу Linkni в разделах «Спонсоры» и «Прогноз на тур»</span>
+              </label>
+            </div>
+          </div>
+
           <div class="row sp" style="margin-top:14px;flex-wrap:wrap;gap:10px">
             <button type="button" class="btn" id="adcab_save_cfg">💾 Сохранить настройки рекламы</button>
             <button type="button" class="btn alt sm" id="adcab_award_pred">🏆 Выдать призы Топ-3 Лиги прогнозов за сезон</button>
@@ -4199,16 +4841,76 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
       };
     }
 
+    const testFlyeroBtn = document.getElementById('adcab_test_flyero') as HTMLButtonElement | null;
+    if (testFlyeroBtn) {
+      testFlyeroBtn.onclick = async () => {
+        testFlyeroBtn.disabled = true;
+        try {
+          const r = await api('/admin/ads/flyero/test', {
+            tgInitData: window.Telegram?.WebApp?.initData || '',
+            tgUser: window.Telegram?.WebApp?.initDataUnsafe?.user || null,
+          });
+          toast(r.message || 'Flyero API работает!');
+        } catch (err: any) {
+          toast(err?.message || 'Ошибка проверки Flyero API', true);
+        } finally {
+          if (document.body.contains(testFlyeroBtn)) testFlyeroBtn.disabled = false;
+        }
+      };
+    }
+
+    const testLinkniBtn = document.getElementById('adcab_test_linkni') as HTMLButtonElement | null;
+    if (testLinkniBtn) {
+      testLinkniBtn.onclick = async () => {
+        testLinkniBtn.disabled = true;
+        try {
+          const r = await api('/admin/ads/linkni/test', {});
+          toast(r.message || 'Linkni API работает!');
+        } catch (err: any) {
+          toast(err?.message || 'Ошибка проверки Linkni API', true);
+        } finally {
+          if (document.body.contains(testLinkniBtn)) testLinkniBtn.disabled = false;
+        }
+      };
+    }
+
+    const copyLinkniWhBtn = document.getElementById('adcab_copy_linkni_wh');
+    if (copyLinkniWhBtn) {
+      copyLinkniWhBtn.onclick = () => {
+        const u = cfg.linkni?.webhookUrl || `${location.origin}/webhook`;
+        navigator.clipboard?.writeText(u).then(() => toast('Webhook URL Linkni скопирован')).catch(() => toast('Не удалось скопировать', true));
+      };
+    }
+
     const saveCfgBtn = document.getElementById('adcab_save_cfg');
     if (saveCfgBtn) {
       saveCfgBtn.onclick = async () => {
         const adsgramBlocks: Record<string, string> = {};
         for (const d of cfg.defs || []) {
-          const inp = document.getElementById('adcab_blk_' + d.key) as HTMLInputElement | null;
-          if (inp && inp.value.trim()) adsgramBlocks[d.key] = inp.value.trim();
+          const inp = document.getElementById('ads_blk_' + d.key) as HTMLInputElement | null;
+          const inp2 = document.getElementById('adcab_blk_' + d.key) as HTMLInputElement | null;
+          const elInp = inp2 || inp;
+          if (elInp && elInp.value.trim()) adsgramBlocks[d.key] = elInp.value.trim();
         }
         const requireAdsgramS2S = !!(document.getElementById('adcab_require_s2s') as HTMLInputElement | null)?.checked;
-        await act(() => api('/admin/ads/settings', { adsgramBlocks, requireAdsgramS2S }), 'Настройки рекламы сохранены');
+        const linkniSellCode = (document.getElementById('adcab_linkni_sell') as HTMLInputElement | null)?.value?.trim();
+        const flyeroIntervalHours = Number((document.getElementById('adcab_flyero_hours') as HTMLInputElement | null)?.value ?? 12);
+        const flyeroEnabled = !!(document.getElementById('adcab_flyero_enabled') as HTMLInputElement | null)?.checked;
+        const requireFlyeroOutsideTg = !!(document.getElementById('adcab_flyero_outside_tg') as HTMLInputElement | null)?.checked;
+        const linkniEnabled = !!(document.getElementById('adcab_linkni_enabled') as HTMLInputElement | null)?.checked;
+        await act(
+          () =>
+            api('/admin/ads/settings', {
+              adsgramBlocks,
+              requireAdsgramS2S,
+              ...(linkniSellCode ? { linkniSellCode } : {}),
+              flyeroIntervalHours,
+              flyeroEnabled,
+              requireFlyeroOutsideTg,
+              linkniEnabled,
+            }),
+          'Настройки рекламы сохранены'
+        );
         renderAdminAdsTab(ab, ov, _reloadAdmin);
       };
     }
@@ -4517,6 +5219,8 @@ window.__RPL_EXT__ = {
   getClientHeaders,
   syncTelegramAuth,
   runAdsgramBlock,
+  ensureFlyeroStartupGate,
+  runLinkniFlow,
   renderClubSponsorsTab,
   renderPredictionsPage,
   renderNationalProposalsSection,

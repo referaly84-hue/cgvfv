@@ -298,6 +298,11 @@ const STARTER_COINS = 5;
 const RFS_REQUIRED_VIEWS = 30;
 const PREDICTION_AD_MAX_PER_CYCLE = 30;
 const NATIONAL_AD_MAX_PER_DAY = 30;
+const LINKNI_SPONSOR_REWARD_EUR = 1000;
+const LINKNI_SPONSOR_MAX_VIEWS = 10;
+const LINKNI_PREDICTIONS_REWARD_COINS = 4;
+const LINKNI_PREDICTIONS_MAX_VIEWS = 30;
+const DEFAULT_FLYERO_INTERVAL_HOURS = 12;
 
 function getCooldownLeftMs(lastAt: any): number {
   const ts = Number(lastAt || 0);
@@ -588,6 +593,8 @@ export interface AdServerContext {
   compName: (id: string) => string;
   getTgBotToken?: () => string;
   getSiteUrl?: () => string;
+  getFlyeroApiKey?: () => string;
+  getLinkniSellCode?: () => string;
 }
 
 export type PredictionMarketGroup = 'main' | 'goals' | 'halves' | 'stats' | 'exact';
@@ -2276,8 +2283,8 @@ function ensureSponsorState(db: any, teamId: string) {
   if (!st || typeof st !== 'object') {
     st = {
       cycleStartedAt: 0,
-      views: { gazprom_neft: 0, tbank: 0, aeroflot: 0 },
-      approved: { gazprom_neft: 0, tbank: 0, aeroflot: 0 },
+      views: { gazprom_neft: 0, tbank: 0, aeroflot: 0, linkni: 0 },
+      approved: { gazprom_neft: 0, tbank: 0, aeroflot: 0, linkni: 0 },
       declined: { gazprom_neft: 0, tbank: 0, aeroflot: 0 },
       lastAdAt: {},
       earnedEur: 0,
@@ -2290,8 +2297,8 @@ function ensureSponsorState(db: any, teamId: string) {
   }
   if (st.cycleStartedAt > 0 && now - st.cycleStartedAt >= CYCLE_MS) {
     st.cycleStartedAt = 0;
-    st.views = { gazprom_neft: 0, tbank: 0, aeroflot: 0 };
-    st.approved = { gazprom_neft: 0, tbank: 0, aeroflot: 0 };
+    st.views = { gazprom_neft: 0, tbank: 0, aeroflot: 0, linkni: 0 };
+    st.approved = { gazprom_neft: 0, tbank: 0, aeroflot: 0, linkni: 0 };
     st.declined = { gazprom_neft: 0, tbank: 0, aeroflot: 0 };
     st.lastAdAt = {};
     st.earnedEur = 0;
@@ -2299,8 +2306,10 @@ function ensureSponsorState(db: any, teamId: string) {
     st.rfsExtraViews = 0;
     st.rfsEarnedEur = 0;
   }
-  st.views ||= { gazprom_neft: 0, tbank: 0, aeroflot: 0 };
-  st.approved ||= { gazprom_neft: 0, tbank: 0, aeroflot: 0 };
+  st.views ||= { gazprom_neft: 0, tbank: 0, aeroflot: 0, linkni: 0 };
+  if (st.views.linkni === undefined) st.views.linkni = 0;
+  st.approved ||= { gazprom_neft: 0, tbank: 0, aeroflot: 0, linkni: 0 };
+  if (st.approved.linkni === undefined) st.approved.linkni = 0;
   st.declined ||= { gazprom_neft: 0, tbank: 0, aeroflot: 0 };
   st.lastAdAt ||= {};
   st.history ||= [];
@@ -2319,6 +2328,9 @@ export function buildSponsorSummary(ctx: AdServerContext, teamId: string) {
   const remainingMs = resetAt ? Math.max(0, resetAt - now) : 0;
   const rfsUnlocked = rawTotalViews >= RFS_REQUIRED_VIEWS;
   const rfsCooldownLeft = getCooldownLeftMs(st.lastAdAt.rfs);
+  const linkniCfg = getLinkniConfig(ctx, db);
+  const linkniViews = Math.min(LINKNI_SPONSOR_MAX_VIEWS, Number(st.views.linkni || 0));
+  const linkniCdLeft = getCooldownLeftMs(st.lastAdAt.linkni);
 
   return {
     cycleStartedAt: st.cycleStartedAt || null,
@@ -2354,6 +2366,21 @@ export function buildSponsorSummary(ctx: AdServerContext, teamId: string) {
         nextAvailableAt: cdLeft > 0 ? now + cdLeft : null,
       };
     }),
+    linkni: {
+      id: 'linkni',
+      name: 'Linkni — Партнёрская подписка',
+      tagline: 'Гарантированная спонсорская выплата через Telegram',
+      description: 'Откройте задание Linkni, подпишитесь на предложенных спонсоров и нажмите «Проверить». Средства зачисляются сразу после подтверждения.',
+      enabled: linkniCfg.enabled,
+      sellCode: linkniCfg.sellCode,
+      rewardEur: LINKNI_SPONSOR_REWARD_EUR,
+      views: linkniViews,
+      maxViews: LINKNI_SPONSOR_MAX_VIEWS,
+      approvedCount: Number(st.approved.linkni || linkniViews),
+      remaining: Math.max(0, LINKNI_SPONSOR_MAX_VIEWS - linkniViews),
+      cooldownRemainingMs: linkniCdLeft,
+      nextAvailableAt: linkniCdLeft > 0 ? now + linkniCdLeft : null,
+    },
     rfsBlockConfigured: isConfiguredAdsgramBlockId(ADSGRAM_BLOCKS.find((b) => b.key === 'rfs_bonus'), blocks.rfs_bonus),
     history: (st.history || []).slice(0, 15),
   };
@@ -3968,8 +3995,941 @@ function executeCoinsCredit(
   };
 }
 
+// ─── Flyero (Mandatory Startup Ad) & Linkni (Sponsors + Predictions) Helpers ───
+const FLYERO_API_HOSTS = ['https://api.flyerhubs.com', 'https://api.flyerservice.io'] as const;
+const LINKNI_API_BASE = 'https://go.linkni.me/api/subscriptions';
+
+interface FlyeroTaskNormalized {
+  signature: string;
+  title: string;
+  type: string;
+  status: string;
+  completed: boolean;
+  links: string[];
+  photo: string;
+}
+
+interface PendingFlyeroSession {
+  token: string;
+  actorKey: string;
+  tgId: string;
+  signatures: string[];
+  createdAt: number;
+  passed: boolean;
+}
+
+interface PendingLinkniSession {
+  token: string;
+  placement: 'sponsors' | 'predictions';
+  sellCode: string;
+  subCode: string;
+  actorKey: string;
+  teamId: string | null;
+  tgId: string;
+  createdAt: number;
+  webhookStatus: 'subscribed' | 'not_subscribed' | 'no_sponsors' | null;
+  webhookAt: number;
+  webhookUserId: string;
+  consumed: boolean;
+}
+
+const flyeroSessions = new Map<string, PendingFlyeroSession>();
+const linkniSessions = new Map<string, PendingLinkniSession>();
+
+function pruneFlyeroAndLinkniSessions() {
+  const now = Date.now();
+  for (const [k, s] of flyeroSessions.entries()) {
+    if (now - s.createdAt > 30 * 60 * 1000) flyeroSessions.delete(k);
+  }
+  for (const [k, s] of linkniSessions.entries()) {
+    if (now - s.createdAt > 20 * 60 * 1000) linkniSessions.delete(k);
+  }
+}
+
+function isSafeOutboundExternalUrl(raw: any): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^(?:t\.me|telegram\.me)\//i.test(s)) s = 'https://' + s;
+  if (/^https?:\/\//i.test(s) || /^tg:\/\//i.test(s)) {
+    return s.slice(0, 500);
+  }
+  return '';
+}
+
+function getFlyeroSettings(ctx: AdServerContext, db: any) {
+  const apiKey = String(ctx.getFlyeroApiKey?.() || '').trim();
+  const s = db?.settings || {};
+  const enabled = s.flyeroEnabled !== false;
+  const intervalHoursRaw = Number(s.flyeroIntervalHours ?? DEFAULT_FLYERO_INTERVAL_HOURS);
+  const intervalHours = Number.isFinite(intervalHoursRaw) ? Math.max(0, Math.min(168, intervalHoursRaw)) : DEFAULT_FLYERO_INTERVAL_HOURS;
+  const requireOutsideTg = !!s.requireFlyeroOutsideTg;
+  return { apiKey, configured: !!apiKey, enabled, intervalHours, requireOutsideTg };
+}
+
+function normalizeFlyeroTasks(rawResult: any): FlyeroTaskNormalized[] {
+  if (!Array.isArray(rawResult)) return [];
+  const out: FlyeroTaskNormalized[] = [];
+  for (const item of rawResult) {
+    if (!item || typeof item !== 'object') continue;
+    const signature = String(item.signature || item.id || '').trim().slice(0, 128);
+    if (!signature) continue;
+    const status = String(item.status || 'incomplete').trim().toLowerCase();
+    const completed = ['complete', 'completed', 'done', 'subscribed', 'abort', 'aborted'].includes(status);
+    const linksSet = new Set<string>();
+    const rawLinks = Array.isArray(item.links) ? item.links : [item.links, item.link, item.url].filter(Boolean);
+    for (const rl of rawLinks) {
+      const safe = isSafeOutboundExternalUrl(rl);
+      if (safe) linksSet.add(safe);
+    }
+    const rawTitle = String(item.task || item.title || item.name || item.description || 'Партнёрский ресурс').trim();
+    const title = rawTitle.slice(0, 140) || 'Партнёрский ресурс';
+    const type = String(item.type || 'channel').trim().slice(0, 40);
+    const photoRaw = isSafeOutboundExternalUrl(item.photo || item.avatar || item.icon);
+    const photo = /^https?:\/\//i.test(photoRaw) ? photoRaw : '';
+    out.push({
+      signature,
+      title,
+      type,
+      status,
+      completed,
+      links: Array.from(linksSet),
+      photo,
+    });
+  }
+  return out;
+}
+
+async function callFlyeroApi(
+  apiKey: string,
+  method: 'get_me' | 'get_tasks' | 'check_task' | 'check',
+  payload: Record<string, any> = {}
+): Promise<{ ok: boolean; data?: any; error?: string; host?: string }> {
+  if (!apiKey) return { ok: false, error: 'Flyero API key is missing' };
+  let lastError = 'Flyero API unavailable';
+  for (const host of FLYERO_API_HOSTS) {
+    try {
+      const resp = await fetch(`${host}/${method}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ key: apiKey, ...payload }),
+        signal: AbortSignal.timeout(6000),
+      });
+      const text = await resp.text();
+      let json: any = null;
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {
+        lastError = `Invalid JSON (${resp.status})`;
+        continue;
+      }
+      if (!resp.ok) {
+        lastError = String(json?.error || json?.message || `HTTP ${resp.status}`).slice(0, 200);
+        continue;
+      }
+      return { ok: true, data: json, host };
+    } catch (err: any) {
+      lastError = String(err?.message || 'Network error').slice(0, 200);
+    }
+  }
+  return { ok: false, error: lastError };
+}
+
+function getLinkniConfig(ctx: AdServerContext, db: any) {
+  const s = db?.settings || {};
+  const fromDb = String(s.linkniSellCode || '').trim();
+  const fromCtx = String(ctx.getLinkniSellCode?.() || '').trim();
+  const rawSell = fromDb || fromCtx || '12t3d';
+  const sellCode = /^[A-Za-z0-9_-]{2,32}$/.test(rawSell) ? rawSell : '12t3d';
+  const enabled = s.linkniEnabled !== false;
+  return { sellCode, enabled };
+}
+
+function buildLinkniUrl(sellCode: string, subCode: string): string {
+  const safeSell = encodeURIComponent(sellCode.replace(/[^A-Za-z0-9_-]/g, ''));
+  const safeSub = encodeURIComponent(subCode.replace(/[^A-Za-z0-9_-]/g, ''));
+  return `https://t.me/linknibot/app?startapp=x_${safeSell}_${safeSub}`;
+}
+
+function generateLinkniSubCode(placement: 'sponsors' | 'predictions', teamId?: string | null): string {
+  const prefix = placement === 'sponsors' ? 'sp' : 'pr';
+  const tag = teamId ? String(teamId).replace(/[^A-Za-z0-9]/g, '').slice(0, 6) : '';
+  const rand = crypto.randomBytes(5).toString('hex');
+  return [prefix, tag, rand].filter(Boolean).join('_').slice(0, 32);
+}
+
+async function queryLinkniSubscriptions(
+  sellCode: string,
+  opts?: { userId?: string; subCode?: string }
+): Promise<{ ok: boolean; items: Array<{ user_id: string; status: string; sub_code: string; timestamp: string }>; error?: string }> {
+  try {
+    const u = new URL(LINKNI_API_BASE);
+    u.searchParams.set('code', sellCode);
+    if (opts?.userId) u.searchParams.set('user_id', opts.userId);
+    if (opts?.subCode) u.searchParams.set('sub_code', opts.subCode);
+
+    const resp = await fetch(u.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5500),
+    });
+    if (!resp.ok) {
+      return { ok: false, items: [], error: `Linkni HTTP ${resp.status}` };
+    }
+    const raw = await resp.json();
+    const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : Array.isArray(raw?.subscriptions) ? raw.subscriptions : [];
+    const items = arr
+      .filter((x: any) => x && typeof x === 'object')
+      .map((x: any) => ({
+        user_id: String(x.user_id || '').replace(/[^0-9]/g, ''),
+        status: String(x.status || '').trim().toLowerCase(),
+        sub_code: String(x.sub_code || '').trim(),
+        timestamp: String(x.timestamp || '').trim(),
+      }));
+    return { ok: true, items };
+  } catch (err: any) {
+    return { ok: false, items: [], error: String(err?.message || 'Linkni API unavailable').slice(0, 180) };
+  }
+}
+
+function creditLinkniSession(
+  ctx: AdServerContext,
+  sess: PendingLinkniSession,
+  source: 'webhook' | 'api',
+  externalUserId?: string
+):
+  | {
+      ok: true;
+      placement: 'sponsors' | 'predictions';
+      amount?: number;
+      newBudget?: number;
+      summary?: any;
+      coinsAdded?: number;
+      coins?: number;
+      message: string;
+    }
+  | { ok: false; error: string } {
+  const db = ctx.getDb();
+  const claimRef = `sub:${sess.subCode}`;
+  db.linkniClaimedRefs ||= [];
+  if (sess.consumed || db.linkniClaimedRefs.includes(claimRef)) {
+    return { ok: false, error: 'Награда по этой сессии Linkni уже была зачислена.' };
+  }
+
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+
+  if (sess.placement === 'sponsors') {
+    const tid = sess.teamId;
+    if (!tid) return { ok: false, error: 'Клуб не определён для начисления от спонсора Linkni.' };
+    const st = ensureSponsorState(db, tid);
+    const curViews = Number(st.views.linkni || 0);
+    if (curViews >= LINKNI_SPONSOR_MAX_VIEWS) {
+      return {
+        ok: false,
+        error: `Лимит показов у спонсора Linkni исчерпан (${LINKNI_SPONSOR_MAX_VIEWS}/${LINKNI_SPONSOR_MAX_VIEWS}) в этом 24-часовом цикле.`,
+      };
+    }
+    const cdLeft = getCooldownLeftMs(st.lastAdAt.linkni);
+    if (cdLeft > 0) {
+      return {
+        ok: false,
+        error: `Перерыв между заданиями Linkni: подождите ещё ${fmtCooldownWords(cdLeft)}.`,
+      };
+    }
+
+    sess.consumed = true;
+    db.linkniClaimedRefs.unshift(claimRef);
+    if (db.linkniClaimedRefs.length > 500) db.linkniClaimedRefs.length = 500;
+
+    if (!st.cycleStartedAt) st.cycleStartedAt = now;
+    st.views.linkni = curViews + 1;
+    st.approved.linkni = Number(st.approved.linkni || 0) + 1;
+    st.lastAdAt.linkni = now;
+    st.earnedEur = Number(st.earnedEur || 0) + LINKNI_SPONSOR_REWARD_EUR;
+
+    ctx.ensureInitialBudgets();
+    const t = ctx.team(tid);
+    if (t) {
+      t.budget = Number(t.budget || 0) + LINKNI_SPONSOR_REWARD_EUR;
+      db.budgetHistory ||= [];
+      db.budgetHistory.push({
+        id: 'bh_' + ctx.uid(),
+        teamId: t.id,
+        amount: LINKNI_SPONSOR_REWARD_EUR,
+        type: 'sponsor_ad',
+        typeLabel: 'Спонсор: Linkni',
+        description: `Linkni (${sess.subCode}): +€${LINKNI_SPONSOR_REWARD_EUR.toLocaleString('ru-RU')}`,
+        date: nowIso,
+      });
+    }
+
+    st.history.unshift({
+      id: 'sph_' + ctx.uid(),
+      sponsorId: 'linkni',
+      sponsorName: 'Linkni',
+      approved: true,
+      amount: LINKNI_SPONSOR_REWARD_EUR,
+      date: nowIso,
+    });
+    st.history = st.history.slice(0, 30);
+
+    const dbStat = ensureDbAdStat(db, 'sponsor_linkni');
+    dbStat.completed = Number(dbStat.completed || 0) + 1;
+    dbStat.approved = Number(dbStat.approved || 0) + 1;
+    dbStat.eur = Number(dbStat.eur || 0) + LINKNI_SPONSOR_REWARD_EUR;
+    dbStat.lastAt = now;
+
+    pushAdEvent(ctx, {
+      type: 'credit',
+      blockKey: 'sponsor_linkni',
+      blockId: `linkni:${sess.sellCode}`,
+      actorKey: sess.actorKey,
+      tgId: externalUserId || sess.tgId,
+      detail: `Linkni (${source}) подтвердил подписку [${sess.subCode}]: +€${LINKNI_SPONSOR_REWARD_EUR.toLocaleString('ru-RU')} клубу`,
+      eur: LINKNI_SPONSOR_REWARD_EUR,
+    });
+
+    ctx.save();
+    return {
+      ok: true,
+      placement: 'sponsors',
+      amount: LINKNI_SPONSOR_REWARD_EUR,
+      newBudget: t?.budget || 0,
+      summary: buildSponsorSummary(ctx, tid),
+      message: `Подписка в Linkni подтверждена! В бюджет клуба начислено +€${LINKNI_SPONSOR_REWARD_EUR.toLocaleString('ru-RU')}.`,
+    };
+  }
+
+  // Predictions wallet credit (+4 coins)
+  const wallet = ensureWallet(db, sess.actorKey);
+  const curViews = Number(wallet.adCounts.coins_linkni || 0);
+  if (curViews >= LINKNI_PREDICTIONS_MAX_VIEWS) {
+    return {
+      ok: false,
+      error: `Достигнут суточный лимит Linkni в прогнозах (${LINKNI_PREDICTIONS_MAX_VIEWS}/${LINKNI_PREDICTIONS_MAX_VIEWS}).`,
+    };
+  }
+  const cdLeft = getCooldownLeftMs(wallet.lastAdAt.coins_linkni);
+  if (cdLeft > 0) {
+    return {
+      ok: false,
+      error: `Перерыв между заданиями Linkni: подождите ещё ${fmtCooldownWords(cdLeft)}.`,
+    };
+  }
+
+  sess.consumed = true;
+  db.linkniClaimedRefs.unshift(claimRef);
+  if (db.linkniClaimedRefs.length > 500) db.linkniClaimedRefs.length = 500;
+
+  if (!wallet.cycleStartedAt) wallet.cycleStartedAt = now;
+  wallet.adCounts.coins_linkni = curViews + 1;
+  wallet.lastAdAt.coins_linkni = now;
+  wallet.coins = roundCoins(Number(wallet.coins || 0) + LINKNI_PREDICTIONS_REWARD_COINS);
+  wallet.totalEarnedCoins = roundCoins(Number(wallet.totalEarnedCoins || 0) + LINKNI_PREDICTIONS_REWARD_COINS);
+
+  const dbStat = ensureDbAdStat(db, 'coins_linkni');
+  dbStat.completed = Number(dbStat.completed || 0) + 1;
+  dbStat.coins = Number(dbStat.coins || 0) + LINKNI_PREDICTIONS_REWARD_COINS;
+  dbStat.lastAt = now;
+
+  pushAdEvent(ctx, {
+    type: 'credit',
+    blockKey: 'coins_linkni',
+    blockId: `linkni:${sess.sellCode}`,
+    actorKey: sess.actorKey,
+    tgId: externalUserId || sess.tgId,
+    detail: `Linkni (${source}) подтвердил подписку [${sess.subCode}]: +${LINKNI_PREDICTIONS_REWARD_COINS} мон. (баланс: ${wallet.coins})`,
+    coins: LINKNI_PREDICTIONS_REWARD_COINS,
+  });
+
+  ctx.save();
+  return {
+    ok: true,
+    placement: 'predictions',
+    coinsAdded: LINKNI_PREDICTIONS_REWARD_COINS,
+    coins: wallet.coins,
+    message: `Подписка в Linkni подтверждена! Начислено +${LINKNI_PREDICTIONS_REWARD_COINS} монеты для ставок.`,
+  };
+}
+
 export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerContext) {
   registeredAdCtx = ctx;
+
+  // ─── Flyero Mandatory Startup Ad Gate ─────────────────────────────────────────
+  const handleFlyeroStatus = async (req: any, res: any) => {
+    pruneFlyeroAndLinkniSessions();
+    const db = ctx.getDb();
+    const cfg = getFlyeroSettings(ctx, db);
+    if (!cfg.configured || !cfg.enabled) {
+      return res.json({
+        ok: 1,
+        configured: cfg.configured,
+        enabled: cfg.enabled,
+        required: false,
+        passed: true,
+        tasks: [],
+      });
+    }
+
+    const actor = resolveActor(req);
+    const hints = extractTgHintsFromReq(ctx, req);
+    const tgIdStr = String(hints.tgId || '').replace(/[^0-9]/g, '');
+    const tgIdNum = tgIdStr ? Number(tgIdStr) : 0;
+    const passKey = tgIdStr ? `tg_${tgIdStr}` : actor.actorKey;
+    const forceCheck = req.body?.forceCheck === true || req.query?.forceCheck === '1';
+
+    db.flyeroPasses ||= {};
+    const existingPass = db.flyeroPasses[passKey];
+    const now = Date.now();
+    if (!forceCheck && cfg.intervalHours > 0 && existingPass && Number(existingPass.expiresAt || 0) > now) {
+      return res.json({
+        ok: 1,
+        configured: true,
+        enabled: true,
+        required: true,
+        passed: true,
+        expiresAt: existingPass.expiresAt,
+        tasks: [],
+      });
+    }
+
+    if (!tgIdNum || !Number.isFinite(tgIdNum)) {
+      if (cfg.requireOutsideTg) {
+        return res.json({
+          ok: 1,
+          configured: true,
+          enabled: true,
+          required: true,
+          passed: false,
+          outsideTelegram: true,
+          tasks: [],
+          message: 'Откройте игру внутри Telegram Mini App для обязательной проверки спонсоров Flyero.',
+        });
+      }
+      return res.json({
+        ok: 1,
+        configured: true,
+        enabled: true,
+        required: false,
+        passed: true,
+        outsideTelegram: true,
+        tasks: [],
+      });
+    }
+
+    const dbStat = ensureDbAdStat(db, 'flyero_startup');
+    const apiRes = await callFlyeroApi(cfg.apiKey, 'get_tasks', {
+      user_id: tgIdNum,
+      language_code: String(req.body?.languageCode || 'ru').slice(0, 8) || 'ru',
+      limit: 5,
+    });
+
+    if (!apiRes.ok) {
+      dbStat.errors = Number(dbStat.errors || 0) + 1;
+      pushAdEvent(ctx, {
+        type: 'error',
+        blockKey: 'flyero_startup',
+        blockId: 'flyero',
+        actorKey: actor.actorKey,
+        tgId: tgIdStr,
+        detail: `Flyero get_tasks недоступен (fail-open): ${apiRes.error || 'ошибка сети'}`,
+      });
+      return res.json({
+        ok: 1,
+        configured: true,
+        enabled: true,
+        required: true,
+        passed: true,
+        apiUnavailable: true,
+        tasks: [],
+      });
+    }
+
+    const tasks = normalizeFlyeroTasks(apiRes.data?.result);
+    const incomplete = tasks.filter((t) => !t.completed && t.links.length > 0);
+    if (!incomplete.length) {
+      const ttlMs = cfg.intervalHours > 0 ? cfg.intervalHours * 3600 * 1000 : 15 * 60 * 1000;
+      db.flyeroPasses[passKey] = { passedAt: now, expiresAt: now + ttlMs, tgId: tgIdStr };
+      dbStat.lastAt = now;
+      return res.json({
+        ok: 1,
+        configured: true,
+        enabled: true,
+        required: true,
+        passed: true,
+        expiresAt: now + ttlMs,
+        tasks: [],
+      });
+    }
+
+    const sessionToken = 'fly_' + crypto.randomBytes(14).toString('hex');
+    flyeroSessions.set(sessionToken, {
+      token: sessionToken,
+      actorKey: actor.actorKey,
+      tgId: tgIdStr,
+      signatures: incomplete.map((t) => t.signature),
+      createdAt: now,
+      passed: false,
+    });
+    dbStat.shown = Number(dbStat.shown || 0) + 1;
+    dbStat.lastAt = now;
+
+    pushAdEvent(ctx, {
+      type: 'start',
+      blockKey: 'flyero_startup',
+      blockId: 'flyero',
+      actorKey: actor.actorKey,
+      tgId: tgIdStr,
+      detail: `Показан стартовый блок Flyero (${incomplete.length} зад.)`,
+    });
+
+    return res.json({
+      ok: 1,
+      configured: true,
+      enabled: true,
+      required: true,
+      passed: false,
+      sessionToken,
+      tasks: incomplete.map((t) => ({
+        signature: t.signature,
+        title: t.title,
+        type: t.type,
+        links: t.links,
+        photo: t.photo,
+      })),
+    });
+  };
+
+  app.get('/api/ads/flyero/status', handleFlyeroStatus);
+  app.post('/api/ads/flyero/status', handleFlyeroStatus);
+
+  app.post('/api/ads/flyero/verify', async (req: any, res) => {
+    pruneFlyeroAndLinkniSessions();
+    const db = ctx.getDb();
+    const cfg = getFlyeroSettings(ctx, db);
+    if (!cfg.configured || !cfg.enabled) {
+      return res.json({ ok: 1, passed: true, tasks: [] });
+    }
+
+    const token = String(req.body?.sessionToken || '').trim();
+    const sess = token ? flyeroSessions.get(token) : undefined;
+    const actor = resolveActor(req);
+    const hints = extractTgHintsFromReq(ctx, req);
+    const tgIdStr = String(sess?.tgId || hints.tgId || '').replace(/[^0-9]/g, '');
+    const tgIdNum = tgIdStr ? Number(tgIdStr) : 0;
+
+    if (!sess) {
+      return ctx.fail(res, 'Стартовая сессия Flyero истекла. Обновите проверку.');
+    }
+    if (sess.actorKey !== actor.actorKey && !(sess.tgId && sess.tgId === tgIdStr)) {
+      return ctx.fail(res, 'Сессия Flyero принадлежит другому пользователю.');
+    }
+    if (!tgIdNum || !Number.isFinite(tgIdNum)) {
+      return ctx.fail(res, 'Не определён Telegram ID для проверки подписки Flyero.');
+    }
+
+    // Check individual task signatures via Flyero check_task
+    for (const sig of sess.signatures) {
+      await callFlyeroApi(cfg.apiKey, 'check_task', { user_id: tgIdNum, signature: sig });
+    }
+    // Re-fetch active tasks from Flyero to verify completion
+    const tasksRes = await callFlyeroApi(cfg.apiKey, 'get_tasks', {
+      user_id: tgIdNum,
+      language_code: String(req.body?.languageCode || 'ru').slice(0, 8) || 'ru',
+      limit: 5,
+    });
+
+    const dbStat = ensureDbAdStat(db, 'flyero_startup');
+    const now = Date.now();
+    if (!tasksRes.ok) {
+      dbStat.errors = Number(dbStat.errors || 0) + 1;
+      return res.json({ ok: 1, passed: true, apiUnavailable: true, tasks: [] });
+    }
+
+    const remaining = normalizeFlyeroTasks(tasksRes.data?.result).filter((t) => !t.completed && t.links.length > 0);
+    const passKey = `tg_${tgIdStr}`;
+    db.flyeroPasses ||= {};
+
+    if (!remaining.length) {
+      sess.passed = true;
+      const ttlMs = cfg.intervalHours > 0 ? cfg.intervalHours * 3600 * 1000 : 15 * 60 * 1000;
+      db.flyeroPasses[passKey] = { passedAt: now, expiresAt: now + ttlMs, tgId: tgIdStr };
+      dbStat.completed = Number(dbStat.completed || 0) + 1;
+      dbStat.lastAt = now;
+      pushAdEvent(ctx, {
+        type: 'complete',
+        blockKey: 'flyero_startup',
+        blockId: 'flyero',
+        actorKey: actor.actorKey,
+        tgId: tgIdStr,
+        detail: 'Пользователь прошёл обязательную проверку Flyero при запуске',
+      });
+      ctx.save();
+      return res.json({
+        ok: 1,
+        passed: true,
+        expiresAt: now + ttlMs,
+        tasks: [],
+        message: 'Проверка пройдена! Добро пожаловать в игру.',
+      });
+    }
+
+    sess.signatures = remaining.map((t) => t.signature);
+    return res.json({
+      ok: 1,
+      passed: false,
+      tasks: remaining.map((t) => ({
+        signature: t.signature,
+        title: t.title,
+        type: t.type,
+        links: t.links,
+        photo: t.photo,
+      })),
+      message: 'Остались невыполненные подписки спонсоров. Перейдите по ссылкам и нажмите «Проверить».',
+    });
+  });
+
+  app.post('/api/admin/ads/flyero/test', ctx.admin, async (req: any, res) => {
+    const db = ctx.getDb();
+    const cfg = getFlyeroSettings(ctx, db);
+    if (!cfg.configured) {
+      return ctx.fail(res, 'API-ключ Flyero не найден. Положите ключ в папку secret/ (например, secret/flyero.key или secret/secrets.json) либо задайте FLYERO_API_KEY.');
+    }
+    const meRes = await callFlyeroApi(cfg.apiKey, 'get_me', {});
+    if (!meRes.ok) {
+      return ctx.fail(res, `Flyero API ответил с ошибкой: ${meRes.error}`);
+    }
+    const hints = extractTgHintsFromReq(ctx, req);
+    let tasksCount = 0;
+    if (hints.tgId) {
+      const tRes = await callFlyeroApi(cfg.apiKey, 'get_tasks', { user_id: Number(hints.tgId), language_code: 'ru', limit: 5 });
+      if (tRes.ok) tasksCount = normalizeFlyeroTasks(tRes.data?.result).length;
+    }
+    const botUsername = meRes.data?.result?.username || meRes.data?.result?.first_name || '';
+    res.json({
+      ok: 1,
+      host: meRes.host,
+      bot: meRes.data?.result || null,
+      tasksCount,
+      message: botUsername
+        ? `Flyero подключён успешно (@${String(botUsername).replace(/^@/, '')})!`
+        : 'Flyero API успешно отвечает!',
+    });
+  });
+
+  // ─── Linkni Webhook Receiver & Client Flow (Sponsors + Predictions) ──────────
+  const handleLinkniWebhook = (req: any, res: any) => {
+    pruneFlyeroAndLinkniSessions();
+    const db = ctx.getDb();
+    const cfg = getLinkniConfig(ctx, db);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+
+    const userIdStr = String(body.user_id ?? '').replace(/[^0-9]/g, '').slice(0, 24);
+    const status = String(body.status || '').trim().toLowerCase();
+    const sellCode = String(body.sell_code || '').trim().slice(0, 32);
+    const subCode = String(body.sub_code || '').trim().slice(0, 64);
+
+    if (!['subscribed', 'not_subscribed', 'no_sponsors'].includes(status)) {
+      return res.status(400).json({ ok: 0, error: 'Invalid status' });
+    }
+    if (sellCode && cfg.sellCode && sellCode !== cfg.sellCode) {
+      return res.status(403).json({ ok: 0, error: 'sell_code mismatch' });
+    }
+    if (subCode && !/^[A-Za-z0-9_-]{1,64}$/.test(subCode)) {
+      return res.status(400).json({ ok: 0, error: 'Invalid sub_code' });
+    }
+
+    const now = Date.now();
+    db.linkniWebhooks ||= [];
+    db.linkniWebhooks.unshift({
+      id: 'lnwh_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+      ts: now,
+      iso: new Date(now).toISOString(),
+      user_id: userIdStr,
+      status,
+      sell_code: sellCode || cfg.sellCode,
+      sub_code: subCode,
+    });
+    if (db.linkniWebhooks.length > 150) db.linkniWebhooks.length = 150;
+
+    let matchedSession: PendingLinkniSession | undefined;
+    if (subCode) {
+      for (const s of linkniSessions.values()) {
+        if (!s.consumed && s.subCode === subCode && s.sellCode === (sellCode || s.sellCode)) {
+          matchedSession = s;
+          break;
+        }
+      }
+    }
+    if (!matchedSession && userIdStr) {
+      for (const s of linkniSessions.values()) {
+        if (!s.consumed && s.tgId === userIdStr && s.sellCode === (sellCode || s.sellCode)) {
+          matchedSession = s;
+          break;
+        }
+      }
+    }
+
+    if (matchedSession) {
+      matchedSession.webhookStatus = status as PendingLinkniSession['webhookStatus'];
+      matchedSession.webhookAt = now;
+      if (userIdStr) matchedSession.webhookUserId = userIdStr;
+    }
+
+    pushAdEvent(ctx, {
+      type: status === 'subscribed' ? 's2s' : 'cancel',
+      blockKey: matchedSession?.placement === 'sponsors' ? 'sponsor_linkni' : matchedSession?.placement === 'predictions' ? 'coins_linkni' : 'linkni',
+      blockId: `linkni:${sellCode || cfg.sellCode}`,
+      actorKey: matchedSession?.actorKey || (userIdStr ? `user:tg_${userIdStr}` : 'linkni:webhook'),
+      tgId: userIdStr,
+      detail: `Linkni webhook: ${status}${subCode ? ` (sub=${subCode})` : ''}${matchedSession ? ' · сессия найдена' : ''}`,
+    });
+
+    ctx.save();
+    return res.json({ ok: 1, matched: !!matchedSession });
+  };
+
+  app.get('/webhook', (_req, res) => {
+    res.json({ ok: 1, service: 'linkni-webhook' });
+  });
+  app.post('/webhook', handleLinkniWebhook);
+  app.post('/api/linkni/webhook', handleLinkniWebhook);
+
+  app.post('/api/ads/linkni/start', (req: any, res) => {
+    pruneFlyeroAndLinkniSessions();
+    const db = ctx.getDb();
+    const cfg = getLinkniConfig(ctx, db);
+    if (!cfg.enabled) {
+      return ctx.fail(res, 'Партнёрский блок Linkni временно отключён администратором.');
+    }
+
+    const placement = String(req.body?.placement || '').trim() as 'sponsors' | 'predictions';
+    if (placement !== 'sponsors' && placement !== 'predictions') {
+      return ctx.fail(res, 'Укажите корректное размещение Linkni (sponsors или predictions).');
+    }
+
+    const actor = resolveActor(req);
+    const hints = extractTgHintsFromReq(ctx, req);
+    const tgId = String(hints.tgId || '').replace(/[^0-9]/g, '');
+
+    if (placement === 'sponsors') {
+      if (!req.me || (req.me.role !== 'club' && req.me.role !== 'admin')) {
+        return ctx.fail(res, 'Войдите в кабинет клуба, чтобы получать спонсорские выплаты через Linkni.', 401);
+      }
+      const reqTid = String(req.tid || req.body?.teamId || req.me?.teamId || '').trim();
+      const targetTid = req.me.role === 'admin' ? (reqTid || actor.teamId || '') : (req.tid || req.me.teamId || '');
+      if (!targetTid) {
+        return ctx.fail(res, 'Не выбран клуб для зачисления выплаты.');
+      }
+      const st = ensureSponsorState(db, targetTid);
+      const curViews = Number(st.views.linkni || 0);
+      if (curViews >= LINKNI_SPONSOR_MAX_VIEWS) {
+        return ctx.fail(res, `Лимит показов Linkni на сегодня исчерпан (${LINKNI_SPONSOR_MAX_VIEWS}/${LINKNI_SPONSOR_MAX_VIEWS}).`);
+      }
+      const cdLeft = getCooldownLeftMs(st.lastAdAt.linkni);
+      if (cdLeft > 0) {
+        return ctx.fail(res, `Перерыв между заданиями Linkni: подождите ещё ${fmtCooldownWords(cdLeft)}.`);
+      }
+
+      const subCode = generateLinkniSubCode('sponsors', targetTid);
+      const sessionToken = 'lnk_' + crypto.randomBytes(14).toString('hex');
+      const url = buildLinkniUrl(cfg.sellCode, subCode);
+      linkniSessions.set(sessionToken, {
+        token: sessionToken,
+        placement: 'sponsors',
+        sellCode: cfg.sellCode,
+        subCode,
+        actorKey: `club:${targetTid}`,
+        teamId: targetTid,
+        tgId,
+        createdAt: Date.now(),
+        webhookStatus: null,
+        webhookAt: 0,
+        webhookUserId: '',
+        consumed: false,
+      });
+
+      pushAdEvent(ctx, {
+        type: 'start',
+        blockKey: 'sponsor_linkni',
+        blockId: `linkni:${cfg.sellCode}`,
+        actorKey: `club:${targetTid}`,
+        tgId,
+        detail: `Старт Linkni (спонсоры, sub=${subCode})`,
+      });
+
+      return res.json({
+        ok: 1,
+        sessionToken,
+        placement,
+        sellCode: cfg.sellCode,
+        subCode,
+        url,
+        telegramMeUrl: `https://telegram.me/linknibot/app?startapp=x_${cfg.sellCode}_${subCode}`,
+        rewardText: `+€${LINKNI_SPONSOR_REWARD_EUR.toLocaleString('ru-RU')}`,
+      });
+    }
+
+    // placement === 'predictions'
+    const wallet = ensureWallet(db, actor.actorKey);
+    const curViews = Number(wallet.adCounts.coins_linkni || 0);
+    if (curViews >= LINKNI_PREDICTIONS_MAX_VIEWS) {
+      return ctx.fail(res, `Достигнут суточный лимит Linkni в прогнозах (${LINKNI_PREDICTIONS_MAX_VIEWS}/${LINKNI_PREDICTIONS_MAX_VIEWS}).`);
+    }
+    const cdLeft = getCooldownLeftMs(wallet.lastAdAt.coins_linkni);
+    if (cdLeft > 0) {
+      return ctx.fail(res, `Перерыв между заданиями Linkni: подождите ещё ${fmtCooldownWords(cdLeft)}.`);
+    }
+
+    const subCode = generateLinkniSubCode('predictions', actor.teamId);
+    const sessionToken = 'lnk_' + crypto.randomBytes(14).toString('hex');
+    const url = buildLinkniUrl(cfg.sellCode, subCode);
+    linkniSessions.set(sessionToken, {
+      token: sessionToken,
+      placement: 'predictions',
+      sellCode: cfg.sellCode,
+      subCode,
+      actorKey: actor.actorKey,
+      teamId: actor.teamId,
+      tgId,
+      createdAt: Date.now(),
+      webhookStatus: null,
+      webhookAt: 0,
+      webhookUserId: '',
+      consumed: false,
+    });
+
+    pushAdEvent(ctx, {
+      type: 'start',
+      blockKey: 'coins_linkni',
+      blockId: `linkni:${cfg.sellCode}`,
+      actorKey: actor.actorKey,
+      tgId,
+      detail: `Старт Linkni (прогнозы, sub=${subCode})`,
+    });
+
+    return res.json({
+      ok: 1,
+      sessionToken,
+      placement,
+      sellCode: cfg.sellCode,
+      subCode,
+      url,
+      telegramMeUrl: `https://telegram.me/linknibot/app?startapp=x_${cfg.sellCode}_${subCode}`,
+      rewardText: `+${LINKNI_PREDICTIONS_REWARD_COINS} монеты`,
+    });
+  });
+
+  app.post('/api/ads/linkni/check', async (req: any, res) => {
+    pruneFlyeroAndLinkniSessions();
+    const token = String(req.body?.sessionToken || '').trim();
+    const sess = token ? linkniSessions.get(token) : undefined;
+    if (!sess) {
+      return ctx.fail(res, 'Сессия Linkni не найдена или устарела. Откройте задание заново.');
+    }
+    const actor = resolveActor(req);
+    const isSameOwner =
+      sess.actorKey === actor.actorKey ||
+      (sess.teamId && (actor.teamId === sess.teamId || req.me?.role === 'admin' || req.tid === sess.teamId));
+    if (!isSameOwner) {
+      return ctx.fail(res, 'Эта сессия Linkni принадлежит другому пользователю.');
+    }
+    if (sess.consumed) {
+      return ctx.fail(res, 'Награда по этой сессии Linkni уже зачислена.');
+    }
+
+    // 1) Check real-time Webhook status first
+    if (sess.webhookStatus === 'subscribed') {
+      const credit = creditLinkniSession(ctx, sess, 'webhook', sess.webhookUserId);
+      if (!credit.ok) return ctx.fail(res, credit.error);
+      const { ok: _ok1, ...creditRest } = credit;
+      return res.json({ ok: 1, status: 'subscribed', credited: true, source: 'webhook', ...creditRest });
+    }
+
+    // 2) Query Linkni Subscriptions API (GET https://go.linkni.me/api/subscriptions?code=...&sub_code=...)
+    const apiRes = await queryLinkniSubscriptions(sess.sellCode, {
+      subCode: sess.subCode,
+      userId: sess.tgId || undefined,
+    });
+
+    if (apiRes.ok && apiRes.items.length > 0) {
+      const matching = apiRes.items.filter((it) => {
+        if (it.sub_code !== sess.subCode) return false;
+        if (sess.tgId && it.user_id && it.user_id !== sess.tgId) return false;
+        return true;
+      });
+      const subHit = matching.find((it) => it.status === 'subscribed');
+      if (subHit) {
+        const credit = creditLinkniSession(ctx, sess, 'api', subHit.user_id);
+        if (!credit.ok) return ctx.fail(res, credit.error);
+        const { ok: _ok2, ...creditRest } = credit;
+        return res.json({ ok: 1, status: 'subscribed', credited: true, source: 'api', ...creditRest });
+      }
+      const noSpHit = matching.find((it) => it.status === 'no_sponsors');
+      if (noSpHit) {
+        return res.json({
+          ok: 1,
+          status: 'no_sponsors',
+          credited: false,
+          message: 'В Linkni сейчас не нашлось доступных спонсоров для вас. Попробуйте чуть позже.',
+        });
+      }
+      const notSubHit = matching.find((it) => it.status === 'not_subscribed');
+      if (notSubHit) {
+        return res.json({
+          ok: 1,
+          status: 'not_subscribed',
+          credited: false,
+          message: 'Подписка ещё не завершена: подпишитесь на спонсоров в окне Linkni и нажмите «Проверить».',
+        });
+      }
+    }
+
+    // Fallback to non-subscribed / no_sponsors webhook if API returned empty
+    if (sess.webhookStatus === 'no_sponsors') {
+      return res.json({
+        ok: 1,
+        status: 'no_sponsors',
+        credited: false,
+        message: 'В Linkni сейчас не нашлось доступных спонсоров для вас. Попробуйте чуть позже.',
+      });
+    }
+    if (sess.webhookStatus === 'not_subscribed') {
+      return res.json({
+        ok: 1,
+        status: 'not_subscribed',
+        credited: false,
+        message: 'Подписка ещё не завершена: подпишитесь на спонсоров в окне Linkni и нажмите «Проверить».',
+      });
+    }
+
+    return res.json({
+      ok: 1,
+      status: 'pending',
+      credited: false,
+      apiChecked: apiRes.ok,
+      message: 'Ожидаем подтверждение подписки от Linkni…',
+    });
+  });
+
+  app.post('/api/admin/ads/linkni/test', ctx.admin, async (_req, res) => {
+    const db = ctx.getDb();
+    const cfg = getLinkniConfig(ctx, db);
+    const apiRes = await queryLinkniSubscriptions(cfg.sellCode);
+    if (!apiRes.ok) {
+      return ctx.fail(res, `Linkni API вернул ошибку: ${apiRes.error}`);
+    }
+    res.json({
+      ok: 1,
+      sellCode: cfg.sellCode,
+      countLastHour: apiRes.items.length,
+      sample: apiRes.items.slice(0, 5),
+      message: `Linkni API отвечает! Найдено записей за последний час: ${apiRes.items.length} (код ${cfg.sellCode}).`,
+    });
+  });
 
   // ─── Adsgram Config & Ad Session Lifecycle ────────────────────────────────────
   app.get('/api/ads/config', (req, res) => {
@@ -4983,6 +5943,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
 
     const leaderboard = computePredictionLeaderboard(ctx, season);
     const leagues: any[] = [];
+    const linkniCfg = getLinkniConfig(ctx, db);
+    const linkniPredViews = Number(wallet.adCounts.coins_linkni || 0);
+    const linkniPredCdLeft = getCooldownLeftMs(wallet.lastAdAt.coins_linkni);
     const offerMeta = [
       { blockKey: 'coins_short', blockId: blocks.coins_short, label: 'Быстрый пас', durationHint: '5 сек', rewardCoins: 1, maxViews: PREDICTION_AD_MAX_PER_CYCLE },
       { blockKey: 'coins_banner', blockId: blocks.coins_banner, label: 'Щит у поля', durationHint: 'баннер', rewardCoins: 2, maxViews: PREDICTION_AD_MAX_PER_CYCLE },
@@ -5009,6 +5972,17 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
           nextAvailableAt: cdLeft > 0 ? now + cdLeft : null,
         };
       }),
+      linkniOffer: {
+        enabled: linkniCfg.enabled,
+        sellCode: linkniCfg.sellCode,
+        label: 'Linkni — Партнёры',
+        durationHint: 'подписка',
+        rewardCoins: LINKNI_PREDICTIONS_REWARD_COINS,
+        views: linkniPredViews,
+        maxViews: LINKNI_PREDICTIONS_MAX_VIEWS,
+        cooldownRemainingMs: linkniPredCdLeft,
+        nextAvailableAt: linkniPredCdLeft > 0 ? now + linkniPredCdLeft : null,
+      },
       markets: PREDICTION_MARKETS,
       fixtures: openFixtures,
       myPredictions,
@@ -6056,6 +7030,12 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
 
     const baseUrl = String(ctx.getSiteUrl?.() || db.settings?.siteUrl || '').trim().replace(/\/+$/, '');
     const sdkRewardUrl = baseUrl ? `${baseUrl}/api/ads/sdk-reward?userid=[userId]` : '/api/ads/sdk-reward?userid=[userId]';
+    const flyeroCfg = getFlyeroSettings(ctx, db);
+    const linkniCfg = getLinkniConfig(ctx, db);
+    const linkniWebhookUrl = baseUrl ? `${baseUrl}/webhook` : '/webhook';
+    const flyeroStat = db.adStats?.flyero_startup || {};
+    const linkniSpStat = db.adStats?.sponsor_linkni || {};
+    const linkniPrStat = db.adStats?.coins_linkni || {};
 
     res.json({
       generatedAt: now,
@@ -6065,6 +7045,27 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         requireAdsgramS2S: !!db.settings?.requireAdsgramS2S,
         sdkRewardUrl,
         uniqueTaskIds: Array.from(taskBlockIdSet),
+        flyero: {
+          configured: flyeroCfg.configured,
+          enabled: flyeroCfg.enabled,
+          intervalHours: flyeroCfg.intervalHours,
+          requireOutsideTg: flyeroCfg.requireOutsideTg,
+          shown: Number(flyeroStat.shown || 0),
+          completed: Number(flyeroStat.completed || 0),
+          errors: Number(flyeroStat.errors || 0),
+          passedUsersCount: db.flyeroPasses ? Object.keys(db.flyeroPasses).length : 0,
+        },
+        linkni: {
+          enabled: linkniCfg.enabled,
+          sellCode: linkniCfg.sellCode,
+          webhookUrl: linkniWebhookUrl,
+          apiWebhookUrl: baseUrl ? `${baseUrl}/api/linkni/webhook` : '/api/linkni/webhook',
+          sponsorCompleted: Number(linkniSpStat.completed || 0),
+          sponsorEur: Number(linkniSpStat.eur || 0),
+          predictionsCompleted: Number(linkniPrStat.completed || 0),
+          predictionsCoins: Number(linkniPrStat.coins || 0),
+          recentWebhooks: Array.isArray(db.linkniWebhooks) ? db.linkniWebhooks.slice(0, 25) : [],
+        },
       },
       kpis: {
         totalCompleted: kpiCompleted,
@@ -6166,12 +7167,31 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     if (b.requireAdsgramS2S !== undefined) {
       db.settings.requireAdsgramS2S = !!b.requireAdsgramS2S;
     }
+    if (typeof b.linkniSellCode === 'string') {
+      const cleanSell = b.linkniSellCode.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+      if (cleanSell) db.settings.linkniSellCode = cleanSell;
+    }
+    if (b.linkniEnabled !== undefined) {
+      db.settings.linkniEnabled = !!b.linkniEnabled;
+    }
+    if (b.flyeroEnabled !== undefined) {
+      db.settings.flyeroEnabled = !!b.flyeroEnabled;
+    }
+    if (b.flyeroIntervalHours !== undefined) {
+      const h = Number(b.flyeroIntervalHours);
+      if (Number.isFinite(h)) db.settings.flyeroIntervalHours = Math.max(0, Math.min(168, Math.round(h)));
+    }
+    if (b.requireFlyeroOutsideTg !== undefined) {
+      db.settings.requireFlyeroOutsideTg = !!b.requireFlyeroOutsideTg;
+    }
     ctx.save();
     res.json({
       ok: 1,
       adsgramBlocks: getAdsgramBlocks(db),
       requireAdsgramS2S: !!db.settings.requireAdsgramS2S,
-      message: 'Настройки рекламных блоков Adsgram сохранены',
+      flyero: getFlyeroSettings(ctx, db),
+      linkni: getLinkniConfig(ctx, db),
+      message: 'Настройки рекламы (Adsgram, Flyero и Linkni) сохранены',
     });
   });
 

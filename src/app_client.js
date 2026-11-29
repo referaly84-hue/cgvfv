@@ -2955,6 +2955,15 @@ async function boot() {
     console.warn('Telegram auto-auth skipped:', tgErr);
   }
 
+  // Обязательная стартовая реклама / проверка спонсоров Flyero при запуске
+  ensureExt()
+    .then((ext) => {
+      if (ext && typeof ext.ensureFlyeroStartupGate === 'function') {
+        return ext.ensureFlyeroStartupGate();
+      }
+    })
+    .catch(() => {});
+
   drawChrome();
   announceNewClubNotifications(S.st?.clubNotifications);
   renderCornerEditTimer();
