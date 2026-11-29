@@ -6,6 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+secret
 secret/
 secrets.json
+data/secret
 data/secrets.json

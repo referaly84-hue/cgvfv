@@ -2693,31 +2693,45 @@ function extractDbUrlFromSecObj(sec: any): string {
   if (pgNested) return pgNested;
   return "";
 }
+function isRegularFile(p: string): boolean {
+  try {
+    return !!p && fs3.existsSync(p) && fs3.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
 function getSecretsCandidatePaths(): string[] {
   const candidates: string[] = [];
   const pushUnique = (p: string) => {
     if (p && !candidates.includes(p)) candidates.push(p);
   };
   if (process.env.SECRETS_FILE) pushUnique(path3.resolve(process.env.SECRETS_FILE));
+  pushUnique(path3.resolve("secret"));
   pushUnique(path3.resolve("secrets.json"));
   pushUnique(path3.resolve("secret", "secrets.json"));
   try {
     const modDir = path3.dirname(fileURLToPath(import.meta.url));
+    pushUnique(path3.join(modDir, "secret"));
     pushUnique(path3.join(modDir, "secrets.json"));
     pushUnique(path3.join(modDir, "secret", "secrets.json"));
+    pushUnique(path3.resolve("data", "secret"));
     pushUnique(path3.resolve("data", "secrets.json"));
+    pushUnique(path3.join(modDir, "data", "secret"));
     pushUnique(path3.join(modDir, "data", "secrets.json"));
   } catch {
+    pushUnique(path3.resolve("data", "secret"));
     pushUnique(path3.resolve("data", "secrets.json"));
   }
+  pushUnique("/etc/secrets/secret");
   pushUnique("/etc/secrets/secrets.json");
+  pushUnique("/run/secrets/secret");
   pushUnique("/run/secrets/secrets.json");
   return candidates;
 }
 function readDbUrlFromSecrets() {
   for (const f of getSecretsCandidatePaths()) {
     try {
-      if (!fs3.existsSync(f)) continue;
+      if (!isRegularFile(f)) continue;
       const raw = fs3.readFileSync(f, "utf8").replace(/^\uFEFF/, "");
       const sec = JSON.parse(raw);
       const url = extractDbUrlFromSecObj(sec);
@@ -6866,15 +6880,15 @@ function hasPopulatedSecretsObj(sec: any): boolean {
   }
   if (String(sec.workerUrl || "").trim() || String(sec.workerSecret || "").trim()) return true;
   if (String(sec.adminCode || "").trim()) return true;
-  if (String(sec.flyeroApiKey || sec.flyeroKey || sec.flyerApiKey || sec.flyerKey || "").trim()) return true;
-  if (String(sec.linkniSellCode || "").trim()) return true;
+  if (extractFlyeroKeyFromObj(sec)) return true;
+  if (extractLinkniSellCodeFromObj(sec)) return true;
   return false;
 }
 function resolveSecretsFilePath() {
   let firstExisting = "";
   for (const f of getSecretsCandidatePaths()) {
     try {
-      if (!fs3.existsSync(f)) continue;
+      if (!isRegularFile(f)) continue;
       if (!firstExisting) firstExisting = f;
       const parsed = JSON.parse(fs3.readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
       if (hasPopulatedSecretsObj(parsed)) return f;
@@ -6882,13 +6896,13 @@ function resolveSecretsFilePath() {
       if (!firstExisting) firstExisting = f;
     }
   }
-  return firstExisting || getSecretsCandidatePaths()[0];
+  return firstExisting || path3.resolve("secrets.json");
 }
 function resolveWritableSecretsFilePath() {
   for (const f of getSecretsCandidatePaths()) {
     if (f.startsWith("/etc/secrets/") || f.startsWith("/run/secrets/")) continue;
     try {
-      if (fs3.existsSync(f)) return f;
+      if (isRegularFile(f)) return f;
     } catch {}
   }
   return path3.resolve("secrets.json");
@@ -6911,14 +6925,14 @@ function readSecretsFromEnvJson(): any | null {
 function readSecretsFile() {
   const target = resolveSecretsFilePath();
   try {
-    if (fs3.existsSync(target)) {
+    if (isRegularFile(target)) {
       const st = fs3.statSync(target);
       const stamp = `${st.mtimeMs}:${st.size}`;
       if (stamp !== _secCache.stamp || target !== _secCache.path) {
         const raw = fs3.readFileSync(target, "utf8").replace(/^\uFEFF/, "");
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("secrets.json должен содержать JSON-объект");
+          throw new Error("Файл секретов должен содержать JSON-объект");
         }
         lastSecretsParseError = "";
         _secCache = { path: target, stamp, data: parsed };
@@ -6931,7 +6945,7 @@ function readSecretsFile() {
     lastSecretsParseError = "";
   } catch (e: any) {
     lastSecretsParseError = String(e?.message || e).slice(0, 180);
-    console.warn("[Secrets] Ошибка чтения secrets.json:", lastSecretsParseError);
+    console.warn("[Secrets] Ошибка чтения файла секретов:", lastSecretsParseError);
   }
   const envSec = readSecretsFromEnvJson();
   if (envSec) return envSec;
@@ -6939,17 +6953,18 @@ function readSecretsFile() {
 }
 function getSecretsStatus() {
   const target = resolveSecretsFilePath();
-  const fileExists = fs3.existsSync(target);
+  const fileExists = isRegularFile(target);
   const envSec = readSecretsFromEnvJson();
   const sec = readSecretsFile();
   const exists = fileExists || !!envSec;
   const populated = exists && !lastSecretsParseError && hasPopulatedSecretsObj(sec);
-  let location = "secrets.json";
+  const baseName = path3.basename(target);
+  let location = baseName || "secrets.json";
   if (!fileExists && envSec) location = "env:SECRETS_JSON";
-  else if (target.startsWith("/etc/secrets/")) location = "/etc/secrets/secrets.json";
-  else if (target.startsWith("/run/secrets/")) location = "/run/secrets/secrets.json";
-  else if (target.includes(`${path3.sep}secret${path3.sep}`)) location = "secret/secrets.json";
-  else if (target.includes(`${path3.sep}data${path3.sep}`)) location = "data/secrets.json";
+  else if (target.startsWith("/etc/secrets/")) location = `/etc/secrets/${baseName}`;
+  else if (target.startsWith("/run/secrets/")) location = `/run/secrets/${baseName}`;
+  else if (target.includes(`${path3.sep}secret${path3.sep}`)) location = `secret/${baseName}`;
+  else if (target.includes(`${path3.sep}data${path3.sep}`)) location = `data/${baseName}`;
   return {
     exists,
     empty: exists && !lastSecretsParseError && !populated,
@@ -7015,7 +7030,7 @@ function maskDatabaseUrl(rawUrl: string): string {
 function syncSecretsFromDisk(force = false) {
   try {
     const target = resolveSecretsFilePath();
-    if (!fs3.existsSync(target)) return false;
+    if (!isRegularFile(target)) return false;
     const st = fs3.statSync(target);
     const stamp = `${st.mtimeMs}:${st.size}`;
     if (!force && stamp === lastSecretsStamp) return false;
@@ -7062,43 +7077,98 @@ function extractFlyeroKeyFromObj(obj: any): string {
   const candidates = [
     obj.flyeroApiKey,
     obj.flyeroKey,
+    obj.flyeroToken,
+    obj.flyero_api_key,
+    obj.flyero_key,
+    obj.flyero_token,
+    typeof obj.flyero === "string" ? obj.flyero : undefined,
     obj.flyerApiKey,
     obj.flyerKey,
+    obj.flyerToken,
+    obj.flyer_api_key,
+    obj.flyer_key,
+    obj.flyer_token,
+    typeof obj.flyer === "string" ? obj.flyer : undefined,
     obj.FLYERO_API_KEY,
+    obj.FLYERO_KEY,
+    obj.FLYERO_TOKEN,
     obj.FLYER_API_KEY,
+    obj.FLYER_TOKEN,
     obj.flyero?.apiKey,
     obj.flyero?.key,
+    obj.flyero?.token,
     obj.flyer?.apiKey,
     obj.flyer?.key,
+    obj.flyer?.token,
     obj.apiKey,
     obj.api_key,
     obj.key,
     obj.token,
   ];
   for (const c of candidates) {
+    if (c && typeof c === "object") continue;
     const clean = cleanSecretKeyValue(c);
     if (clean) return clean;
   }
   return "";
 }
+function normalizeLinkniSellCode(raw: any): string {
+  const s = cleanSecretKeyValue(raw);
+  if (!s) return "";
+  if (/startapp=/i.test(s) || /^https?:\/\//i.test(s) || /linknibot/i.test(s)) {
+    const m = s.match(/startapp=([A-Za-z0-9_-]+)/i);
+    if (m && m[1]) {
+      const p = m[1].startsWith("x_") ? m[1].slice(2) : m[1];
+      const code = p.split("_")[0].trim();
+      if (/^[A-Za-z0-9-]{2,32}$/.test(code)) return code;
+    }
+  }
+  const stripped = s.startsWith("x_") ? s.slice(2).split("_")[0].trim() : s;
+  return /^[A-Za-z0-9_-]{2,32}$/.test(stripped) ? stripped : "";
+}
+function extractLinkniSellCodeFromObj(obj: any): string {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
+  const candidates = [
+    obj.linkniSellCode,
+    obj.linkniCode,
+    obj.linkniUrl,
+    obj.linkniLink,
+    obj.LINKNI_SELL_CODE,
+    obj.LINKNI_URL,
+    typeof obj.linkni === "string" ? obj.linkni : undefined,
+    obj.linkni?.sellCode,
+    obj.linkni?.code,
+    obj.linkni?.url,
+  ];
+  for (const c of candidates) {
+    if (c && typeof c === "object") continue;
+    const code = normalizeLinkniSellCode(c);
+    if (code) return code;
+  }
+  return "";
+}
 function resolveFlyeroApiKey(): string {
-  const fromEnv = cleanSecretKeyValue(process.env.FLYERO_API_KEY || process.env.FLYER_API_KEY);
+  const fromEnv = cleanSecretKeyValue(process.env.FLYERO_API_KEY || process.env.FLYER_API_KEY || process.env.FLYERO_TOKEN);
   if (fromEnv) return fromEnv;
   const sec = readSecretsFile();
   const fromSec = extractFlyeroKeyFromObj(sec);
   if (fromSec) return fromSec;
 
-  const secretDirs: string[] = [];
-  const pushDir = (d: string) => {
-    if (d && !secretDirs.includes(d)) secretDirs.push(d);
+  const secretPaths: string[] = [];
+  const pushPath = (d: string) => {
+    if (d && !secretPaths.includes(d)) secretPaths.push(d);
   };
-  pushDir(path3.resolve("secret"));
+  pushPath(path3.resolve("secret"));
+  pushPath(path3.resolve("data", "secret"));
   try {
     const modDir = path3.dirname(fileURLToPath(import.meta.url));
-    pushDir(path3.join(modDir, "secret"));
+    pushPath(path3.join(modDir, "secret"));
+    pushPath(path3.join(modDir, "data", "secret"));
   } catch {}
-  pushDir("/etc/secrets");
-  pushDir("/run/secrets");
+  pushPath("/etc/secrets/secret");
+  pushPath("/run/secrets/secret");
+  pushPath("/etc/secrets");
+  pushPath("/run/secrets");
 
   const priorityFiles = [
     "flyero.key",
@@ -7117,9 +7187,9 @@ function resolveFlyeroApiKey(): string {
 
   const readFlyeroFromFile = (fullPath: string): string => {
     try {
-      if (!fs3.existsSync(fullPath)) return "";
+      if (!isRegularFile(fullPath)) return "";
       const st = fs3.statSync(fullPath);
-      if (!st.isFile() || st.size <= 0 || st.size > 65536) return "";
+      if (st.size <= 0 || st.size > 131072) return "";
       const raw = fs3.readFileSync(fullPath, "utf8").replace(/^\uFEFF/, "").trim();
       if (!raw) return "";
       if (fullPath.endsWith(".json") || raw.startsWith("{")) {
@@ -7147,18 +7217,25 @@ function resolveFlyeroApiKey(): string {
     return "";
   };
 
-  for (const dir of secretDirs) {
+  for (const target of secretPaths) {
     try {
-      if (!fs3.existsSync(dir)) continue;
+      if (!fs3.existsSync(target)) continue;
+      const st = fs3.statSync(target);
+      if (st.isFile()) {
+        const val = readFlyeroFromFile(target);
+        if (val) return val;
+        continue;
+      }
+      if (!st.isDirectory()) continue;
       for (const name of priorityFiles) {
-        const val = readFlyeroFromFile(path3.join(dir, name));
+        const val = readFlyeroFromFile(path3.join(target, name));
         if (val) return val;
       }
-      if (dir.endsWith(`${path3.sep}secret`) || path3.basename(dir) === "secret") {
-        const entries = fs3.readdirSync(dir);
+      if (target.endsWith(`${path3.sep}secret`) || path3.basename(target) === "secret") {
+        const entries = fs3.readdirSync(target);
         for (const entry of entries) {
           if (priorityFiles.includes(entry) || entry.endsWith(".example") || entry.startsWith("README")) continue;
-          const val = readFlyeroFromFile(path3.join(dir, entry));
+          const val = readFlyeroFromFile(path3.join(target, entry));
           if (val) return val;
         }
       }
@@ -7167,12 +7244,12 @@ function resolveFlyeroApiKey(): string {
   return "";
 }
 function resolveLinkniSellCode(): string {
-  const fromDb = cleanSecretKeyValue(db?.settings?.linkniSellCode);
-  if (fromDb && /^[A-Za-z0-9_-]{2,32}$/.test(fromDb)) return fromDb;
-  const fromEnv = cleanSecretKeyValue(process.env.LINKNI_SELL_CODE);
-  if (fromEnv && /^[A-Za-z0-9_-]{2,32}$/.test(fromEnv)) return fromEnv;
-  const fromSec = cleanSecretKeyValue(readSecretsFile().linkniSellCode);
-  if (fromSec && /^[A-Za-z0-9_-]{2,32}$/.test(fromSec)) return fromSec;
+  const fromDb = normalizeLinkniSellCode(db?.settings?.linkniSellCode);
+  if (fromDb) return fromDb;
+  const fromEnv = normalizeLinkniSellCode(process.env.LINKNI_SELL_CODE || process.env.LINKNI_URL);
+  if (fromEnv) return fromEnv;
+  const fromSec = extractLinkniSellCodeFromObj(readSecretsFile());
+  if (fromSec) return fromSec;
   return "12t3d";
 }
 var HARDCODED = {
@@ -23119,11 +23196,12 @@ app.post("/api/admin/secrets/import", admin, async (req, res) => {
   if (impFlyero) {
     updates.flyeroApiKey = impFlyero;
   }
-  if (typeof obj.linkniSellCode === "string" && obj.linkniSellCode.trim()) {
-    updates.linkniSellCode = obj.linkniSellCode.trim();
+  const impLinkni = extractLinkniSellCodeFromObj(obj);
+  if (impLinkni) {
+    updates.linkniSellCode = impLinkni;
   }
   if (!saveSecretsFile(updates)) {
-    return fail(res, "Не удалось сохранить secrets.json на диск");
+    return fail(res, "Не удалось сохранить файл секретов на диск");
   }
   syncSecretsFromDisk(true);
   resetAllAiFailoverState();

@@ -4137,12 +4137,26 @@ async function callFlyeroApi(
   return { ok: false, error: lastError };
 }
 
+function extractLinkniSellCode(raw: any): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/startapp=/i.test(s) || /^https?:\/\//i.test(s) || /linknibot/i.test(s)) {
+    const m = s.match(/startapp=([A-Za-z0-9_-]+)/i);
+    if (m && m[1]) {
+      const p = m[1].startsWith('x_') ? m[1].slice(2) : m[1];
+      const code = p.split('_')[0].trim();
+      if (/^[A-Za-z0-9-]{2,32}$/.test(code)) return code;
+    }
+  }
+  const stripped = s.startsWith('x_') ? s.slice(2).split('_')[0].trim() : s;
+  return /^[A-Za-z0-9_-]{2,32}$/.test(stripped) ? stripped : '';
+}
+
 function getLinkniConfig(ctx: AdServerContext, db: any) {
   const s = db?.settings || {};
-  const fromDb = String(s.linkniSellCode || '').trim();
-  const fromCtx = String(ctx.getLinkniSellCode?.() || '').trim();
-  const rawSell = fromDb || fromCtx || '12t3d';
-  const sellCode = /^[A-Za-z0-9_-]{2,32}$/.test(rawSell) ? rawSell : '12t3d';
+  const fromDb = extractLinkniSellCode(s.linkniSellCode);
+  const fromCtx = extractLinkniSellCode(ctx.getLinkniSellCode?.());
+  const sellCode = fromDb || fromCtx || '12t3d';
   const enabled = s.linkniEnabled !== false;
   return { sellCode, enabled };
 }
@@ -7168,7 +7182,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
       db.settings.requireAdsgramS2S = !!b.requireAdsgramS2S;
     }
     if (typeof b.linkniSellCode === 'string') {
-      const cleanSell = b.linkniSellCode.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+      const cleanSell = extractLinkniSellCode(b.linkniSellCode);
       if (cleanSell) db.settings.linkniSellCode = cleanSell;
     }
     if (b.linkniEnabled !== undefined) {

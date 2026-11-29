@@ -4314,10 +4314,10 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
               <div class="panel" style="margin-bottom:0;border-top:3px solid ${fly.configured ? '#16a34a' : '#f59e0b'}">
                 <div class="row sp" style="gap:8px;margin-bottom:6px">
                   <h3 style="margin:0">Flyero (обязательная реклама при запуске)</h3>
-                  <span class="adcab-badge ${fly.configured ? 'ok' : 'warn'}">${fly.configured ? '✓ Ключ в secret/' : '✕ Ключ не задан'}</span>
+                  <span class="adcab-badge ${fly.configured ? 'ok' : 'warn'}">${fly.configured ? '✓ Ключ найден' : '✕ Ключ не задан'}</span>
                 </div>
                 <div class="small muted" style="line-height:1.45;margin-bottom:10px">
-                  Положите API-ключ Flyero в папку <code>secret/</code> (например, <code>secret/flyero.key</code> или <code>secret/secrets.json</code> поле <code>flyeroApiKey</code>).
+                  Добавьте <code>"flyeroApiKey"</code> (или <code>"flyero"</code>) в ваш файл <code>secret</code> / <code>secrets.json</code> или в папку <code>secret/</code>.
                 </div>
                 <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;background:var(--soft);padding:8px;border-radius:8px;margin-bottom:10px;font-variant-numeric:tabular-nums">
                   <div><div class="small muted">Показов</div><b>${fly.shown || 0}</b></div>
@@ -4691,7 +4691,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
             <div style="font-weight:700;font-size:13.5px;margin-bottom:6px">Flyero (стартовая проверка) и Linkni (Спонсоры / Прогнозы)</div>
             <div class="grid g2" style="margin-bottom:10px">
               <label class="small" style="display:block">
-                <span>Linkni <code>sell_code</code> (например: <code>12t3d</code>)</span>
+                <span>Linkni <code>sell_code</code> или ссылка <code>t.me/linknibot/app?startapp=x_...</code></span>
                 <input id="adcab_linkni_sell" value="${e(cfg.linkni?.sellCode || '12t3d')}" style="width:100%;margin-top:4px;font-family:monospace">
               </label>
               <label class="small" style="display:block">
@@ -4701,7 +4701,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
             </div>
             <div class="small muted" style="line-height:1.5;margin-bottom:8px">
               <b>Webhook URL для Linkni:</b> <code style="user-select:all;word-break:break-all">${e(cfg.linkni?.webhookUrl || '/webhook')}</code><br>
-              <b>Ключ Flyero:</b> ${cfg.flyero?.configured ? '<span style="color:#15803d;font-weight:700">✓ Обнаружен на сервере (secret/ / secrets.json)</span>' : '<span style="color:#b45309;font-weight:700">✕ Положите ключ в папку secret/ (например, secret/flyero.key)</span>'}
+              <b>Ключ Flyero:</b> ${cfg.flyero?.configured ? '<span style="color:#15803d;font-weight:700">✓ Обнаружен на сервере (secret / secrets.json)</span>' : '<span style="color:#b45309;font-weight:700">✕ Добавьте "flyeroApiKey" в файл secret или secrets.json</span>'}
             </div>
             <div style="display:flex;flex-direction:column;gap:6px">
               <label class="small" style="display:flex;align-items:center;gap:8px;cursor:pointer">
